@@ -68,7 +68,8 @@ inline void record_estimate(FeatureTest &r, const Hypothesis &h) {
     r.boundary = hypothesis_boundary(r.fit, h);
     if (h.df() == 1 && r.fit.parameters == h.contrasts.cols &&
         r.fit.coefficients.size() == h.contrasts.cols)
-        std::tie(r.estimate, r.standard_error) = hypothesis_estimate(r.fit, h);
+        std::tie(r.estimate, r.standard_error) =
+            hypothesis_estimate(r.fit, h, r.fit.robust_covariance.rows != 0);
 }
 } // namespace detail
 // Tests the hypothesis for every response: a Wald test (one-row hypotheses) or a
@@ -452,6 +453,10 @@ struct SceptreOptions {
         return r;
     }();
     int threads = 1;
+    // Shared target for pair states and buffered score draws across workers.
+    // Separate from cached samplers, cached draws and per-response workspace.
+    // A worker always admits at least one pair and one sampler block.
+    std::size_t batch_workspace_bytes = std::size_t(2) << 30;
 };
 struct PairResult {
     std::size_t response = 0;
@@ -1882,13 +1887,17 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                 }
             });
         }
-        std::atomic<std::size_t> released{0};
-        parallel_for(batches.size(), o.threads, [&](std::size_t b) {
+        // Split a wide response without refitting its null. Keep half of each
+        // worker's target for pending jobs and half for one round of draws.
+        const auto workers =
+            std::max<std::size_t>(1, std::min<std::size_t>(o.threads, batches.size()));
+        const auto limit = o.batch_workspace_bytes / workers / 2;
+        auto score_jobs = [&](const std::vector<std::unique_ptr<PairJob>> &jobs) {
             thread_local detail::BatchScoreScratch scratch;
             thread_local detail::DrawScratch draw_scratch;
             thread_local std::vector<detail::ScoreDraw> list;
-            // A round's draws: a stored stage's (whole), or up to `chunk` drawn
-            // for the pair into `pool`.
+            // A round takes at most one chunk per pair from a stored stage
+            // or from new draws in the pool.
             struct Piece {
                 std::size_t job, first, count, offset;
                 const CachedDraws *stored;
@@ -1900,17 +1909,10 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             thread_local std::vector<std::pair<std::size_t, std::size_t>> in_groups;
             constexpr std::size_t chunk = 8192;
             const std::size_t rows = cells.size();
-            auto context = prepare_response(b);
-            std::vector<std::unique_ptr<PairJob>> jobs;
             std::vector<std::unique_ptr<detail::NullStages>> stages;
-            for (auto task_id : batches[b]) {
-                auto job = prepare_pair(task_id, *context);
-                if (!job)
-                    continue;
+            for (const auto &job : jobs)
                 stages.push_back(
                     std::make_unique<detail::NullStages>(job->resampling, job->statistic));
-                jobs.push_back(std::move(job));
-            }
             std::vector<std::size_t> active(jobs.size()), next, next_draw(jobs.size()),
                 stage_end(jobs.size());
             std::iota(active.begin(), active.end(), 0);
@@ -1918,14 +1920,21 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                 next_draw[k] = stages[k]->begin();
                 stage_end[k] = stages[k]->end();
             }
-            // Each round takes every active pair's next draws and scores them all
-            // in one pass; a pair whose stage is complete then applies its stage
-            // rule. Draw k of a pair is its stream's draw k, written to slot k.
+            // Stop a round at a sampler block boundary. Deferred pairs keep
+            // their next draw index, so splitting cannot change their streams.
             while (!active.empty()) {
                 pieces.clear();
                 pool.clear();
                 pool_offsets.assign(1, 0);
+                std::size_t draws = 0;
+                const auto full = [&] {
+                    return draws * sizeof(detail::ScoreDraw) + pool.size() * sizeof(pool[0]) +
+                               pool_offsets.size() * sizeof(pool_offsets[0]) >=
+                           limit;
+                };
                 for (auto k : active) {
+                    if (!pieces.empty() && full())
+                        break;
                     const Stream stream = stages[k]->stream();
                     const std::size_t first = next_draw[k];
                     const CachedDraws *c =
@@ -1933,8 +1942,9 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                     if (c && c->seed == stream.seed && c->test == stream.test &&
                         first >= c->first && first < c->first + c->count) {
                         const std::size_t count =
-                            std::min(stage_end[k], c->first + c->count) - first;
+                            std::min(chunk, std::min(stage_end[k], c->first + c->count) - first);
                         pieces.push_back({k, first, count, 0, c});
+                        draws += count;
                         next_draw[k] += count;
                         continue;
                     }
@@ -1955,8 +1965,13 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                             }
                             pool_offsets.push_back(pool.size());
                         }
+                        draws += size;
+                        if (full()) {
+                            pieces.back().count = done + size;
+                            break;
+                        }
                     }
-                    next_draw[k] += count;
+                    next_draw[k] += pieces.back().count;
                 }
                 // A target's whole stored first stage whose group is transposed is
                 // scored with its group in cell-major form, when at least half of
@@ -2033,10 +2048,36 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                 }
                 active.swap(next);
             }
-            // As in the pair pipeline, return freed pages now and then (glibc keeps
-            // a thread's freed blocks in its arena).
+        };
+        std::atomic<std::size_t> released{0};
+        parallel_for(batches.size(), o.threads, [&](std::size_t b) {
+            auto context = prepare_response(b);
+            std::vector<std::unique_ptr<PairJob>> jobs;
+            std::size_t pending = 0;
+            for (auto task_id : batches[b]) {
+                auto job = prepare_pair(task_id, *context);
+                if (!job)
+                    continue;
+                const auto &r = job->resampling;
+                const auto draws = std::max(r.budgets.back(), r.confirmation_draws());
+                const auto bytes =
+                    sizeof(PairJob) + sizeof(detail::NullStages) +
+                    (draws + job->options.offset.size() + job->options.weights.size() +
+                     job->g.size()) *
+                        sizeof(double) +
+                    (job->target->sampler ? 0 : cells.size() * crt_sampler_bytes_per_observation);
+                if (!jobs.empty() && (pending >= limit || bytes > limit - pending)) {
+                    score_jobs(jobs);
+                    jobs.clear();
+                    pending = 0;
+                }
+                pending += bytes;
+                jobs.push_back(std::move(job));
+            }
+            if (!jobs.empty())
+                score_jobs(jobs);
+            // Return freed pages periodically (glibc retains them in thread arenas).
             jobs.clear();
-            stages.clear();
             context.reset();
 #ifdef __GLIBC__
             if (++released % 256 == 0)
@@ -2391,6 +2432,11 @@ inline std::array<std::size_t, 3> grid_rows(const std::vector<Guide> &guides,
     }
     for (const auto &entry : tally)
         rows[static_cast<std::size_t>(entry.kind)] += entry.requested * rows_of(entry.target);
+    // Once the grid is compressed, sceptre() sees only the passing pairs.
+    if (o.family == AdjustmentFamily::listed)
+        for (std::size_t k = 0; k < rows.size(); ++k)
+            require(!o.family_size[k] || o.family_size[k] >= rows[k],
+                    "family_size is smaller than the listed pairs of its family");
     return rows;
 }
 } // namespace detail

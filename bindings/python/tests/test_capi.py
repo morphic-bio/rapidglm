@@ -159,6 +159,41 @@ class CAPI(unittest.TestCase):
                 self.assertEqual(frame.attrs["dispersion"], record["dispersion"])
                 self.assertEqual(frame.attrs["kept"], record["kept"])
 
+    def test_bulk_explicit_zeros(self):
+        rng = np.random.default_rng(42)
+        x = np.c_[np.ones(12), np.repeat([0, 1], 6)]
+        y = rng.negative_binomial(5, 0.2, (12, 61)).astype(float) + 1
+        y[0, :12] = 0
+        full = sp.csc_matrix((y.T.flatten(), np.tile(np.arange(12), 61), np.arange(62) * 12),
+                             shape=y.shape)
+        sparse = sp.csc_matrix(y)
+        self.assertGreater(full.nnz, sparse.nnz)
+        for method in ("ratio", "poscounts"):
+            ref = rapidglm.bulk_de(x, y, size_factors=method)
+            for counts in (sparse, full):
+                got = rapidglm.bulk_de(x, counts, size_factors=method)
+                np.testing.assert_array_equal(got.attrs["size_factors"], ref.attrs["size_factors"])
+                np.testing.assert_array_equal(got.pvalue, ref.pvalue)
+
+    def test_robust_poisson_inference(self):
+        x = np.c_[np.ones(8), np.arange(8.)]
+        y = np.array([1., 1, 1, 1, 2, 2, 2, 10])
+        files = dict(design=write_design(self.root / "x.tsv", x),
+                     responses=write_market(self.root / "counts.mtx", y[:, None]),
+                     family="poisson", robust=True)
+        frame = rapidglm.fit_batch(x, y[:, None], family="poisson", robust=True)
+        table, _ = self.cli("fit", **files)
+        self.assert_same(table, frame, text=("status",))
+        mu = np.exp(x @ frame.loc[0, ["beta0", "beta1"]].to_numpy(float))
+        influence = np.linalg.solve(x.T @ (mu[:, None] * x), x.T * (y - mu))
+        se = np.linalg.norm(influence[1])
+        p = math.erfc(abs(frame.beta1[0] / se) / math.sqrt(2))
+        self.assertAlmostEqual(frame.se1[0], se)
+        self.assertAlmostEqual(frame.wald_p1[0], p)
+        summary, _ = self.cli("dose-trend", **files, coefficient=1)
+        self.assertAlmostEqual(float(summary.standard_error[0]), se)
+        self.assertAlmostEqual(float(summary.p_value[0]), p)
+
     def test_fit_batch_and_scan_match_cli(self):
         x, counts = self.bulk_data()
         files = dict(design=write_design(self.root / "design.tsv", x),
@@ -357,6 +392,10 @@ class CAPI(unittest.TestCase):
         some_file = self.root / "grid_responses.txt"
         some_file.write_text("".join(f"{g}\n" for g in some))
         common = dict(moi="high", budgets=[199, 999], seed=3, min_nonzero=40, alpha=0.3)
+        with self.assertRaisesRegex((ValueError, RuntimeError), "family_size"):
+            rapidglm.sceptre_grid(x, responses, assignments, guides, discovery, negative,
+                                  **dict(common, min_nonzero=len(x) + 1),
+                                  adjustment_family="listed", family_size={"discovery": 1})
         cases = [  # CLI configuration, Python arguments
             (dict(), dict()),
             (dict(adjustment_family="listed", threads=3), dict(adjustment_family="listed", threads=3)),

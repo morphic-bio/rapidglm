@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Compute extreme fitted skew-normal p-values by direct integration when
+  subtraction loses precision. Scale before rounding two-sided probabilities
+  near the limits of double precision. Recompute raw and adjusted p-values
+  together when updating a resampling analysis.
+- Check the Poisson boundary in warm-started negative binomial maximum
+  likelihood fits, including full SCEPTRE effect estimates.
+- Use the fitted rank for Gaussian residual degrees of freedom, ignore
+  zero-weight aliased terms in contrasts and honor HC0 in batch summaries.
+- Treat explicit sparse zeros consistently in size factors. Reject undersized
+  listed testing families before filtering a grid. Limit memory held by
+  pending CRT batches and allocate later resampling stages on demand.
+- Preserve unsupported links through the statsmodels fallback and reject
+  unknown Python family names. Preserve the theta SE when R omits the
+  response. Report unusable control subsets in Rust size factor estimation.
+
 ## 1.7.0 (2026-11-22)
 
 RapidGLM 1.7.0 extends one option. With default options, the results are those

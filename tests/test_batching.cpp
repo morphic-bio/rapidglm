@@ -1871,6 +1871,16 @@ BOOST_AUTO_TEST_CASE(a_grid_request_gives_the_records_of_the_listed_pairs) {
                         BOOST_TEST(listed.pairs_listed[0] > two.responses.cols * 6);
                 }
             }
+    // A grid with no passing pairs still counts every listed pair. Reject
+    // the undersized override before handing the compressed grid to sceptre.
+    {
+        auto few = screen_options(0, true);
+        few.min_nonzero = d.x.rows + 1;
+        few.family = AdjustmentFamily::listed;
+        few.family_size[0] = 1;
+        BOOST_CHECK_THROW(sceptre_grid(d.x, d.responses, d.assignments, d.guides, grid, {}, few),
+                          std::invalid_argument);
+    }
     // Some of the responses; sceptre_pair_qc alone lists the pairs that pass.
     auto o = screen_options(0, true);
     o.min_nonzero = 40;
@@ -1993,7 +2003,11 @@ BOOST_AUTO_TEST_CASE(batched_scoring_gives_the_records_of_the_pair_pipeline) {
         BOOST_TEST(ok > 20u);
         BOOST_TEST(later > 0u);
         o.batch_scoring = true;
+        const auto budget = o.batch_workspace_bytes;
         for (int threads : {1, 3, 8}) {
+            // Force one job and one sampler block at a time, even for the
+            // confirmation stage. All records must match the pair pipeline.
+            o.batch_workspace_bytes = threads == 3 ? 1 : budget;
             o.threads = threads;
             const auto batched = sceptre(d.x, d.responses, d.assignments, d.guides, d.pairs, {}, o);
             BOOST_REQUIRE(batched.tests.size() == pipeline.tests.size());

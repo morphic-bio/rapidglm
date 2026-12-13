@@ -157,9 +157,13 @@ inline std::pair<double, double> hypothesis_estimate(const FitResult &f, const H
         return {nan, nan};
     double estimate = 0, variance = 0;
     for (std::size_t j = 0; j < f.parameters; ++j) {
+        // An unused aliased column has a NaN estimate and covariance row.
+        if (h.contrasts(0, j) == 0)
+            continue;
         estimate += h.contrasts(0, j) * f.coefficients[j];
         for (std::size_t k = 0; k < f.parameters; ++k)
-            variance += h.contrasts(0, j) * cov(j, k) * h.contrasts(0, k);
+            if (h.contrasts(0, k) != 0)
+                variance += h.contrasts(0, j) * cov(j, k) * h.contrasts(0, k);
     }
     return {estimate, variance > 0 ? std::sqrt(variance) : nan};
 }
@@ -180,7 +184,8 @@ inline TestResult hypothesis_wald(const FitResult &f, const Hypothesis &h, Side 
         return {};
     double z = estimate / se, p = normal_tail(z, side);
     if (f.family == Family::gaussian && !robust) {
-        boost::math::students_t_distribution<double> t(f.observations - f.parameters);
+        boost::math::students_t_distribution<double> t(f.observations -
+                                                       (f.rank ? f.rank : f.parameters));
         double l = boost::math::cdf(t, z), r = boost::math::cdf(boost::math::complement(t, z));
         p = side == Side::left ? l : side == Side::right ? r : std::min(1.0, 2 * std::min(l, r));
     }

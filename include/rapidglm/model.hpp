@@ -92,8 +92,8 @@ struct FitOptions {
     std::size_t max_iterations = 100, max_dispersion_iterations = 60;
     Vector offset, weights, start;
     bool robust = false, retain_observations = true;
-    // For NB ML only: use supplied coefficients and theta instead of a new
-    // Poisson/moment pilot. The usual joint optimization still runs.
+    // For NB ML only: start joint optimization at the supplied coefficients
+    // and theta. The Poisson pilot still checks for a competing boundary fit.
     bool nb_warm_start = false;
     Solver solver = Solver::automatic;
     // A column is aliased when its weighted norm after projection on the retained
@@ -1508,9 +1508,14 @@ inline FitResult fit_from(const Matrix &x, const Vector &y, const FitOptions &o,
         }
     }
     double theta = std::clamp(o.theta, o.theta_min, o.theta_max);
-    if (o.family == Family::negative_binomial && o.dispersion != Dispersion::fixed &&
-        !o.nb_warm_start) {
+    if (o.family == Family::negative_binomial && o.dispersion != Dispersion::fixed) {
         auto pilot = o;
+        // An interior optimum need not beat the Poisson limit. Use the same
+        // diagnostic as a fresh fit, independently of the supplied NB seed.
+        if (o.nb_warm_start) {
+            pilot.nb_warm_start = false;
+            pilot.start.clear();
+        }
         pilot.family = Family::poisson;
         pilot.retain_observations = true;
         pilot.robust = false;
@@ -1518,8 +1523,6 @@ inline FitResult fit_from(const Matrix &x, const Vector &y, const FitOptions &o,
         auto pr = fit(x, y, pilot);
         if (!pr.ok())
             return pr.family = o.family, pr;
-        beta = pr.coefficients;
-        r.boundary_coefficients = pr.boundary_coefficients;
         // A moment estimate at the upper bound (no overdispersion beyond the Poisson
         // fit, common in nearly saturated designs) is a point where the likelihood is
         // flat in theta and Newton would stop at once; start from o.theta instead, and
@@ -1527,9 +1530,12 @@ inline FitResult fit_from(const Matrix &x, const Vector &y, const FitOptions &o,
         const double moment = detail::moment_theta(y, pr.fitted, a, o);
         if (moment_at_bound)
             *moment_at_bound = moment >= o.theta_max;
-        theta = moment < o.theta_max || start_at_bound
-                    ? moment
-                    : std::clamp(o.theta, o.theta_min, o.theta_max);
+        if (!o.nb_warm_start || start_at_bound) {
+            beta = pr.coefficients;
+            r.boundary_coefficients = pr.boundary_coefficients;
+            if (moment < o.theta_max || start_at_bound)
+                theta = moment;
+        }
     }
     const auto mean_values = [&](const Vector &b) {
         return groups.ok ? detail::means(groups, b, offset, o.family)

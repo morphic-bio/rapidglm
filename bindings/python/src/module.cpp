@@ -33,10 +33,16 @@ PYBIND11_MODULE(_rapidglm, m) {
                           static_cast<std::size_t>(x.shape(1)));
             design.values = vector_of(x); // C order is RapidGLM's row-major layout
             FitOptions o;
-            o.family = family == "gaussian"   ? Family::gaussian
-                       : family == "poisson"  ? Family::poisson
-                       : family == "binomial" ? Family::binomial
-                                              : Family::negative_binomial;
+            if (family == "gaussian")
+                o.family = Family::gaussian;
+            else if (family == "poisson")
+                o.family = Family::poisson;
+            else if (family == "binomial")
+                o.family = Family::binomial;
+            else if (family == "nb")
+                o.family = Family::negative_binomial;
+            else
+                throw std::invalid_argument("family must be gaussian, poisson, binomial or nb");
             if (o.family == Family::negative_binomial) {
                 o.dispersion = estimate_theta ? Dispersion::ml : Dispersion::fixed;
                 o.theta = theta;

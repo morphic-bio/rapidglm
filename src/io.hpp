@@ -867,9 +867,11 @@ inline void fits_table(std::ostream &out, const std::vector<FitResult> &fits) {
             out << '\t';
             value(out, f.coefficients[j]);
             out << '\t';
-            value(out, f.standard_errors[j]);
+            const bool robust = f.robust_covariance.rows != 0;
+            const auto test = wald_test(f, j, Side::both, robust);
+            value(out, robust ? test.standard_error : f.standard_errors[j]);
             out << '\t';
-            value(out, wald_test(f, j).p_value);
+            value(out, test.p_value);
             out << '\t' << (!f.boundary_coefficients.empty() && f.boundary_coefficients[j]);
         }
         out << '\n';

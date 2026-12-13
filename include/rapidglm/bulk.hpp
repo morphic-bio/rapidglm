@@ -649,15 +649,26 @@ inline Vector estimate_size_factors(const SparseCSC &counts, SizeFactorMethod me
     const std::size_t m = counts.rows;
     std::vector<Vector> ratios(m);
     for (std::size_t j = 0; j < counts.cols; ++j) {
-        const auto nonzero = counts.column_ptr[j + 1] - counts.column_ptr[j];
-        if (nonzero == 0 || (method == SizeFactorMethod::ratio && nonzero < m))
+        const auto begin = counts.column_ptr[j], end = counts.column_ptr[j + 1];
+        if (method == SizeFactorMethod::ratio && end - begin < m)
             continue;
+        // CSC may store explicit zeros. Only positive entries contribute
+        // to either the geometric mean or a sample's median.
+        std::size_t positive = 0;
         double lg = 0;
-        for (auto k = counts.column_ptr[j]; k < counts.column_ptr[j + 1]; ++k)
-            lg += std::log(counts.values[k]);
+        for (auto k = begin; k < end; ++k) {
+            require(counts.values[k] >= 0, "size factors require non-negative counts");
+            if (counts.values[k] > 0) {
+                ++positive;
+                lg += std::log(counts.values[k]);
+            }
+        }
+        if (!positive || (method == SizeFactorMethod::ratio && positive < m))
+            continue;
         lg /= static_cast<double>(m);
-        for (auto k = counts.column_ptr[j]; k < counts.column_ptr[j + 1]; ++k)
-            ratios[counts.row_index[k]].push_back(std::log(counts.values[k]) - lg);
+        for (auto k = begin; k < end; ++k)
+            if (counts.values[k] > 0)
+                ratios[counts.row_index[k]].push_back(std::log(counts.values[k]) - lg);
     }
     Vector sf(m);
     for (std::size_t i = 0; i < m; ++i) {

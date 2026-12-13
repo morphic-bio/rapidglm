@@ -227,6 +227,14 @@ impl DeseqDataSet {
                     .ok_or_else(|| Error("control gene out of range".into()))? = true;
             }
         }
+        let factor = |ratios: &[f64], i: usize| -> Result<f64> {
+            if ratios.is_empty() {
+                return Err(Error(format!(
+                    "no usable genes for size factor of sample {i}"
+                )));
+            }
+            Ok(median(ratios).exp())
+        };
         let size_factors: Vec<f64> = match self.options.size_factors_fit_type {
             SizeFactorMethod::Poscounts => {
                 let logmeans: Vec<f64> = (0..genes)
@@ -253,9 +261,9 @@ impl DeseqDataSet {
                             .filter(|&j| usable[j] && self.counts.get(i, j) > 0.0)
                             .map(|j| self.counts.get(i, j).ln() - logmeans[j])
                             .collect();
-                        median(&ratios).exp()
+                        factor(&ratios, i)
                     })
-                    .collect();
+                    .collect::<Result<_>>()?;
                 let geometric = (sf.iter().map(|s| s.ln()).sum::<f64>() / n as f64).exp();
                 sf.iter().map(|s| s / geometric).collect()
             }
@@ -278,11 +286,14 @@ impl DeseqDataSet {
                             .filter(|&j| control[j] && logmeans[j].is_finite())
                             .map(|j| self.counts.get(i, j).ln() - logmeans[j])
                             .collect();
-                        median(&ratios).exp()
+                        factor(&ratios, i)
                     })
-                    .collect()
+                    .collect::<Result<_>>()?
             }
         };
+        if size_factors.iter().any(|s| !s.is_finite() || *s <= 0.0) {
+            return Err(Error("size factors must be finite and positive".into()));
+        }
         self.size_factors = size_factors;
         let normed = self.normed_counts();
         self.normed_means = (0..genes)

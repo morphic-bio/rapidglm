@@ -289,6 +289,7 @@ It reports nominal scores and permutation-calibrated gene p-values. See
 output starts use 1-based coordinates.
 
 On ARM64 the skew-normal KS discrepancy uses the double-precision identity
-Phi(z) − 2 T(z, shape), checked against the promoted Boost CDF. Inferential
-tails retain the distribution CDF. This avoids per-draw software binary128
-work in the KS check; integer resampling streams retain the same definitions.
+Phi(z) − 2 T(z, shape), checked against the promoted Boost CDF. This avoids
+per-draw software binary128 work in the KS check. On all architectures,
+extreme fitted p-values use direct integration to avoid cancellation.
+Integer resampling streams retain the same definitions.

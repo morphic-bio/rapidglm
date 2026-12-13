@@ -461,8 +461,10 @@ int rapidglm_fit_batch(const rapidglm_dense *design, const rapidglm_sparse *resp
                 const auto &f = fits[i];
                 if (f.coefficients.size() == x.cols) {
                     beta[i] = f.coefficients[j];
-                    se[i] = f.standard_errors[j];
-                    p[i] = wald_test(f, j).p_value;
+                    const bool robust = f.robust_covariance.rows != 0;
+                    const auto test = wald_test(f, j, Side::both, robust);
+                    se[i] = robust ? test.standard_error : f.standard_errors[j];
+                    p[i] = test.p_value;
                 }
                 boundary[i] = !f.boundary_coefficients.empty() && f.boundary_coefficients[j];
             }

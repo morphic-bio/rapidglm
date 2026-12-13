@@ -32,7 +32,8 @@ inline TestResult wald_test(const FitResult &f, std::size_t coefficient, Side si
         return {};
     double z = f.coefficients[coefficient] / se, p = normal_tail(z, side);
     if (f.family == Family::gaussian && !robust) {
-        boost::math::students_t_distribution<double> t(f.observations - f.parameters);
+        boost::math::students_t_distribution<double> t(f.observations -
+                                                       (f.rank ? f.rank : f.parameters));
         double l = boost::math::cdf(t, z), r = boost::math::cdf(boost::math::complement(t, z));
         p = side == Side::left ? l : side == Side::right ? r : std::min(1.0, 2 * std::min(l, r));
     }

@@ -995,6 +995,8 @@ class CLI(unittest.TestCase):
             self.assertEqual({**row, "adjusted_p": ""}, {**other, "adjusted_p": ""})
         for extra, message in [
             (dict(stream_keys="position"), "a grid request needs identity stream keys"),
+            (dict(grid_responses=some, adjustment_family="listed", family_size_discovery=7),
+             "family_size is smaller than the listed pairs"),
             (dict(pairs=self.pairs_file("again.tsv", [(1, "T2", "discovery")])),
              "a listed pair repeats a pair of the grid"),
             (dict(targets=self.file("bad_kind.tsv", "target\tkind\nT1\tpositive\n")),

@@ -62,6 +62,9 @@ cat("glm methods ok\n")
 
 nbr <- MASS::glm.nb(y_nb ~ a + b, d)
 nbn <- rapidglm::glm_nb(y_nb ~ a + b, d)
+without_y <- rapidglm::glm_nb(y_nb ~ a + b, d, y = FALSE)
+stopifnot(is.null(without_y$y), is.finite(without_y$SE.theta),
+          identical(nbn$SE.theta, without_y$SE.theta))
 stopifnot(inherits(nbn, "negbin"),
           max(abs(coef(nbr) - coef(nbn))) < 1e-6,
           abs(nbr$theta - nbn$theta) / nbr$theta < 1e-6,

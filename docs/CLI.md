@@ -376,8 +376,10 @@ to `confirm_draws` in all; the fit made on those draws is reported if it is
 sound, and their empirical p-value (at least 1e-5 with 199,999) otherwise. A
 fit that is rejected on the last budget ends there, so only a few dozen pairs
 per hundred targets draw the confirmation. `confirm_draws: 0` turns it off and
-gives the results of 1.0.0; the run record states the number in effect. Skew-normal tail probabilities are clamped to [0, 1]; far in
-a tail the CDF can round to a tiny negative value. SCEPTRE does not document
+restores the original staging. The run record states the number in effect.
+For extreme skew-normal probabilities, direct integration avoids subtracting
+nearly equal terms. A result below half the smallest positive double can
+still round to zero. SCEPTRE does not document
 its staging. The screen reproduces what its outputs show; the random draws
 themselves differ, so borderline pairs can differ within Monte Carlo noise
 ([SCEPTRE_STAGING.md](SCEPTRE_STAGING.md)).
@@ -425,8 +427,12 @@ below). Results do not depend on either setting.
 
 `batch_scoring` (default true from 1.6.0; CRT with complement controls, i.e.
 `moi: high`) scores each response's pairs together, one response per thread:
-each stage of all its pairs' draws is scored in one pass over the response's
-score records, in blocks of cells (METHODS.md, Resampling). The records are
+each group of draws is scored in one pass over the response's score records,
+in blocks of cells (METHODS.md, Resampling). Wide responses are processed in
+groups that share one null fit. The default 2 GiB target for pending jobs and
+draw buffers is divided across workers. Each worker can process at least one
+pair and one draw block. This target excludes the input data, caches, allocator
+overhead and per-worker scratch space. The records are
 bit for bit those of scoring the pairs one by one in the pair pipeline
 (`false`), at any thread count. On 100 targets × 7,418 genes of the Gasperini
 screen at 8 threads it took 1.92 times less wall time with `reuse_draws` and
@@ -557,7 +563,7 @@ for concordance plots. The run record stores the setting.
 
 `warm_start_effects` defaults true. For regular fits, the full effect model
 starts from the null coefficients with a zero perturbation coefficient; NB ML
-also starts from the null dispersion, avoiding another Poisson pilot. It still
+also starts from the null dispersion and checks the Poisson limit. It still
 optimizes the full model and computes its covariance. Failed or boundary warm
 starts fall back to the fresh-fit path; NB moment-dispersion fits use that path
 directly. Set false for a fresh-fit numerical comparison. Warm starts may
@@ -609,8 +615,9 @@ non-concave or large step). A pair that does not converge, or whose response's
 reference has a boundary, is fitted cold. `cold` fits every pair from scratch,
 as releases before 1.6.0 did. The two give the same nulls to the convergence
 tolerance, and the same empirical p-values unless a draw lies within rounding
-of the statistic; skew-normal tail p-values far in a tail can differ by more
-(on the Replogle pilot, 77 of 16,062, all below 3e-17). On that pilot the
+of the statistic. Fitted tail p-values can differ in the last digits.
+The earlier Replogle pilot predates the numerical correction to extreme
+tails. On that pilot the
 refined nulls took 5.1 thread-ms per pair against 20.9 ms cold and the
 `fit_check: "ks"` run 2.1 times less wall time (validation/MERGEABLE_NULL.json).
 The setting has no effect with complement controls or `null_model=direct`. The
@@ -672,7 +679,8 @@ concurrently, and call `resample` within an existing OpenMP team (for example,
 inside `parallel_for`). `SceptreOptions::parallel_draws` defaults true because
 the workflow constructs the built-in concurrent-safe samplers.
 `FitOptions::nb_warm_start` defaults false. It requires NB ML and a nonempty
-`start`, and uses `theta` as an initial dispersion without a Poisson pilot.
+`start`, and uses `theta` as the initial NB size. The Poisson pilot checks
+for a competing boundary solution.
 `fit_effect_model` applies the workflow's guarded warm-start/fallback policy.
 `SceptreOptions::null_model` defaults to `FitMethod::sceptre_null`; select
 `FitMethod::direct` for joint GLM fits and non-NB families. `fit_sceptre_null`

@@ -3,6 +3,7 @@
 import numpy as np
 import statsmodels.api as sm
 import rapidglm.statsmodels as rsm
+from rapidglm import fit
 
 rng = np.random.default_rng(7)
 n = 800
@@ -86,4 +87,17 @@ res = rsm.GLM(cases["poisson_offset"][0], alias, family=sm.families.Poisson()).f
 assert (
     getattr(res, "method", "IRLS") != "rapidglm"
 )  # rank deficient: statsmodels fitting
+# In statsmodels 0.14 these links inherit Logit but require different fits.
+for name in ("Probit", "CLogLog", "LogLog", "Cauchy"):
+    fam = sm.families.Binomial(link=getattr(sm.families.links, name)())
+    exog = sm.add_constant(np.arange(-3., 4.))
+    endog = np.array([0., 0, 1, 0, 0, 1, 1])
+    expected = sm.GLM(endog, exog, family=fam).fit()
+    actual = rsm.GLM(endog, exog, family=fam).fit()
+    assert actual.method != "rapidglm"
+    np.testing.assert_allclose(actual.params, expected.params)
+    np.testing.assert_allclose(actual.predict(), expected.predict())
+
+with np.testing.assert_raises_regex(ValueError, "family"):
+    fit(exog, endog, family="poissoon")
 print("ok")

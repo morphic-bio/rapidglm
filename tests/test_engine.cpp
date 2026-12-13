@@ -2,6 +2,28 @@
 #include <boost/test/included/unit_test.hpp>
 #include <rapidglm/rapidglm.hpp>
 using namespace rapidglm;
+BOOST_AUTO_TEST_CASE(gaussian_aliases_preserve_residual_degrees_of_freedom) {
+    const Vector y = {1, 1, 1, 1, 2, 2, 2, 10};
+    FitOptions o;
+    o.family = Family::gaussian;
+    o.singular_ok = true;
+    for (std::size_t p : {2, 3, 8}) {
+        Matrix x(y.size(), p, 1);
+        for (std::size_t i = 0; i < y.size(); ++i)
+            for (std::size_t j = 1; j < p; ++j)
+                x(i, j) = i;
+        auto f = fit(x, y, o);
+        BOOST_REQUIRE(f.ok());
+        BOOST_TEST(f.rank == 2u);
+        Vector c(p, 0);
+        c[1] = 2;
+        for (auto test : {wald_test(f, 1), hypothesis_wald(f, Hypothesis::contrast(c))}) {
+            BOOST_REQUIRE(test.valid);
+            BOOST_TEST(test.p_value == 0.06149746045895479, boost::test_tools::tolerance(1e-10));
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(gaussian_analytic) {
     Matrix x(6, 2);
     Vector y = {1, 2, 1, 4, 3, 7};
@@ -878,9 +900,59 @@ BOOST_AUTO_TEST_CASE(skew_normal_tails_stay_in_unit_interval) {
             double p = skew_normal_tail(fit, statistic, side);
             BOOST_TEST((p >= 0 && p <= 1));
         }
+    // Direct quadrature of twice the fitted density over the smaller tail.
+    double previous = 1;
+    auto reflected = fit;
+    reflected.shape *= -1;
+    reflected.location *= -1;
+    for (const auto &[x, expected] :
+         std::vector<std::pair<double, double>>{{-12, 1.3817765367891745e-41},
+                                                {-14.48310980779172, 3.984116531241881e-60},
+                                                {-16, 3.3946632423820497e-73}}) {
+        double p = skew_normal_tail(fit, x, Side::both);
+        BOOST_TEST(p / expected == 1.0, boost::test_tools::tolerance(1e-11));
+        BOOST_TEST(p < previous);
+        BOOST_TEST(skew_normal_tail(reflected, -x, Side::right) == p / 2);
+        previous = p;
+    }
     BOOST_TEST(skew_normal_tail(fit, 0.0, Side::left) + skew_normal_tail(fit, 0.0, Side::right) ==
                    1.0,
                boost::test_tools::tolerance(1e-12));
+}
+BOOST_AUTO_TEST_CASE(skew_two_sided_subnormal_rounds_after_doubling) {
+    // S2 control. Two-sided probability 2.9112148416e-324, or 0.5892
+    // times the smallest positive binary64 value.
+    SkewFit fit;
+    fit.location = -0.6430022685860965;
+    fit.scale = 1.0815307292110625;
+    fit.shape = 0.5316876616625192;
+    const double x = -37.326953700158015;
+    BOOST_TEST(skew_normal_tail(fit, x, Side::left) == 0.0);
+    BOOST_TEST(skew_normal_tail(fit, x, Side::both) == std::numeric_limits<double>::denorm_min());
+}
+BOOST_AUTO_TEST_CASE(skew_tails_round_after_integration_for_small_shapes) {
+    // Independent high-precision integrals of the skew-normal density.
+    // At z = -38.42 the left tail is 0.33803 units of denorm_min and
+    // the two-sided probability is 0.67606 units. Reflect for the right tail.
+    SkewFit fit;
+    fit.location = 0;
+    fit.scale = 1;
+    const auto tiny = std::numeric_limits<double>::denorm_min();
+    for (double sign : {-1., 1.}) {
+        const auto side = sign < 0 ? Side::left : Side::right;
+        fit.shape = -sign * 0.05;
+        BOOST_TEST(skew_normal_tail(fit, sign * 38.42, side) == 0.0);
+        BOOST_TEST(skew_normal_tail(fit, sign * 38.42, Side::both) == tiny);
+        // At 38.4 the one-sided and two-sided values round to the same unit.
+        BOOST_TEST(skew_normal_tail(fit, sign * 38.4, side) == tiny);
+        BOOST_TEST(skew_normal_tail(fit, sign * 38.4, Side::both) == tiny);
+        fit.shape = -sign * 0.052;
+        BOOST_TEST(skew_normal_tail(fit, sign * 38.425, Side::both) == 0.0);
+        fit.shape = sign * 0.01;
+        BOOST_TEST(skew_normal_tail(fit, sign * 38.5, Side::both) == tiny);
+        fit.shape = 0;
+        BOOST_TEST(skew_normal_tail(fit, sign * 38.48, Side::both) == tiny);
+    }
 }
 BOOST_AUTO_TEST_CASE(nb_ml_starts_inside_when_the_pilot_shows_no_overdispersion) {
     // An airway gene (design ~ cell + dex, log size-factor offsets): the Poisson
@@ -1005,6 +1077,24 @@ BOOST_AUTO_TEST_CASE(nb_ml_keeps_the_poisson_limit_when_it_beats_an_interior_max
     interior.dispersion = Dispersion::fixed;
     interior.theta = 43.57;
     BOOST_TEST(f.log_likelihood > fit(x, y, interior).log_likelihood + 4);
+    // The same local maximum is reachable from a fitted null or a user seed.
+    Matrix reduced(x.rows, x.cols - 1);
+    Vector treatment(x.rows);
+    for (std::size_t i = 0; i < x.rows; ++i) {
+        for (std::size_t j = 0; j < reduced.cols; ++j)
+            reduced(i, j) = x(i, j);
+        treatment[i] = x(i, reduced.cols);
+    }
+    auto effect = fit_effect_model(reduced, y, treatment, fit(reduced, y, o), o);
+    BOOST_REQUIRE(effect.ok());
+    BOOST_TEST(effect.log_likelihood == f.log_likelihood);
+    BOOST_TEST(effect.standard_errors.back() == f.standard_errors.back());
+    o.nb_warm_start = true;
+    o.start = fit(x, y, interior).coefficients;
+    o.theta = interior.theta;
+    const auto warm = fit(x, y, o);
+    BOOST_REQUIRE(warm.ok());
+    BOOST_TEST(warm.log_likelihood == f.log_likelihood);
 }
 
 BOOST_AUTO_TEST_CASE(double_precision_ks_cdf_matches_promoted_reference) {

@@ -7,6 +7,22 @@
 use rapidglm::deseq::{DeseqDataSet, DeseqOptions, DeseqStats, StatsOptions};
 use rapidglm::{bulk_de, BulkOptions, Matrix};
 
+#[test]
+fn size_factors_require_usable_controls_for_each_sample() {
+    use rapidglm::deseq::SizeFactorMethod;
+    for method in [SizeFactorMethod::Ratio, SizeFactorMethod::Poscounts] {
+        let counts = Matrix::new(4, 2, vec![0., 5., 3., 7., 4., 3., 2., 3.]).unwrap();
+        let opt = DeseqOptions {
+            control_genes: Some(vec![0]),
+            size_factors_fit_type: method,
+            ..Default::default()
+        };
+        let mut d = DeseqDataSet::new(counts, Matrix::filled(4, 1, 1.), opt).unwrap();
+        assert!(d.fit_size_factors().is_err());
+        assert!(d.size_factors.is_empty());
+    }
+}
+
 /// xorshift64* with gamma (Marsaglia-Tsang) and Poisson draws: NB counts as a
 /// gamma-Poisson mixture.
 struct Rng(u64);

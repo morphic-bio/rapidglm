@@ -46,7 +46,7 @@ glm_nb <- function(formula, data, weights, subset, na.action, start = NULL, etas
   # Observed information for theta at the fitted means (MASS documents SE.theta
   # as an approximation from the observed information).
   mu <- fit$fitted.values
-  yy <- fit$y
+  yy <- Y  # fit$y is absent when the caller requests y = FALSE
   pw <- fit$prior.weights
   info <- -sum(pw * (trigamma(theta + yy) - trigamma(theta) + 1 / theta - 2 / (theta + mu) +
                      (yy + theta) / (theta + mu)^2))

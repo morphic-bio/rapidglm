@@ -525,7 +525,9 @@ guide integration) receive this full effect fit; the others report the
 mean-ratio effect only. The fit, when run, is unchanged by this selection.
 For regular effect fits, the workflow uses the cached null coefficients plus
 a zero perturbation coefficient as the starting point. Under NB ML it also
-uses the null theta and skips the otherwise repeated Poisson/moment pilot.
+starts from the null theta. A separate Poisson pilot checks for a competing
+maximum near the Poisson limit. If the moment estimate reaches the upper
+bound, the workflow compares the two fits by likelihood.
 It then performs the same full optimization and covariance calculation; theta
 is not held fixed. Moment-dispersion fits retain their established pilot.
 Failed or boundary warm starts revert to the fresh-fit path. Independent
@@ -769,6 +771,17 @@ moments and an empirical CDF discrepancy <=1.36/sqrt(B). Otherwise draw the
 next stage. The discrepancy is a diagnostic, not a valid fitted-parameter KS
 p-value. At the final stage fallback is empirical.
 
+The skew-normal CDF can subtract two nearly equal terms. In an extreme
+tail, the result can lose most of its significant digits or become negative.
+Clipping to zero cannot recover the missing probability. For standardized
+statistic z and shape α, the reported probability and the strict tail check
+use direct integration when −zα ≥ 3 or |z| ≥ 37. We integrate the positive
+remainder of Owen's integral in the first case and a scaled density in the
+second, reflecting the upper tail as needed. We double the scaled smaller
+tail before rounding the two-sided result to double precision. This changes
+the numerical evaluation of a fitted curve. The fit still requires the
+checks below.
+
 That discrepancy is taken over the whole distribution and says little about
 the far tail, where the p-value is read. With `fit_check=strict` (the default
 since 1.0.0; `ks` restores the acceptance above alone) a fit must also be sound
@@ -955,7 +968,9 @@ Empirical p-values are the same unless a draw lies within rounding of the
 observed statistic. Skew-normal tail p-values are continuous in all the draws'
 statistics and can differ in the last digits, and by more far in a tail.
 
-The earlier development comparison used the Replogle K562 pilot (20 targets, 8,563 genes, 174,761 tested pairs, 8 threads), with refine and cold on one binary:
+The following development and 1.6.0 timing comparisons predate the correction
+to skew-normal tail evaluation. Cancellation amplified small differences in
+the fitted probabilities. The development comparison used the Replogle K562 pilot (20 targets, 8,563 genes, 174,761 tested pairs, 8 threads), with refine and cold on one binary:
 - Agreement: coefficients within 1.2e-11 and theta within 6e-10 at the 99th
   percentile (6.4e-4 at most, on flat high-theta likelihoods). Statistics are
   within a relative 4.8e-8. All 158,699 empirical p-values are identical, as
@@ -1574,8 +1589,8 @@ its precision comparison. [EQTL_COMPARE.json](validation/EQTL_COMPARE.json),
 On ARM64, the KS discrepancy of the skew-normal fit uses the double-precision
 CDF identity Phi(z) − 2 T(z, shape), with promotion disabled for Owen's T.
 Its absolute error is checked against the promoted Boost distribution CDF on
-a grid of shapes and statistics. The inferential tail and strict tail-soundness
-checks retain their distribution CDF and quantiles. Integer generator streams
+a grid of shapes and statistics. Reported p-values and strict tail checks
+use the same extreme-tail integration on all architectures. Integer generator streams
 are unchanged; floating-point statistics and fitted-tail p-values can round
 differently across architectures. Exact empirical-p comparisons are recorded
 in the historical [dev.3 ARM64 study](validation/ARM64_DEV3.json), without

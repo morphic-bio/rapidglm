@@ -1194,7 +1194,7 @@ namespace detail {
 // The standard skew-normal CDF Phi(z) - 2 T(z, shape), at double precision.
 // Used only for the absolute KS discrepancy on ARM64. Evaluating Boost's
 // distribution CDF per draw promotes several inner calls to software binary128
-// there; the inferential tail below still uses the original distribution CDF.
+// there. Reported tail probabilities use skew_tails below.
 inline double skew_normal_ks_cdf(double z, double shape) {
     using Policy = boost::math::policies::policy<boost::math::policies::promote_double<false>>;
     return std::clamp(0.5 * std::erfc(-z / std::sqrt(2.0)) -
@@ -1256,13 +1256,71 @@ inline SkewFit fit_skew_normal(const Vector &values, Vector *sorted_values = nul
     out.valid = out.discrepancy <= 1.36 / std::sqrt(values.size());
     return out;
 }
-// Boost evaluates the skew-normal CDF as Phi(z) - 2 T(z, shape). Far in a tail
-// that difference can round to a tiny negative number, so clamp to [0, 1].
+namespace detail {
+struct SkewTails {
+    double left, right, both;
+};
+// Integrate on [0,42] with eight-point Gauss-Legendre on short intervals.
+// After scaling, both tail integrands decay at least as fast as exp(-t).
+template <class F> inline double integrate_skew_tail(F integrand) {
+    constexpr double nodes[] = {0.1834346424956498, 0.5255324099163290, 0.7966664774136267,
+                                0.9602898564975363};
+    constexpr double weights[] = {0.3626837833783620, 0.3137066458778873, 0.2223810344533745,
+                                  0.1012285362903763};
+    double sum = 0;
+    for (int mid = 1; mid < 42; mid += 2)
+        for (int i = 0; i < 4; ++i)
+            sum += weights[i] * (integrand(mid - nodes[i]) + integrand(mid + nodes[i]));
+    return sum;
+}
+inline SkewTails integrated_skew_tails(double z, double h) {
+    const double a = std::abs(z);
+    if (a > 40 || h > 40)
+        return z < 0 ? SkewTails{0, 1, 0} : SkewTails{1, 0, 0};
+    constexpr double pi = 3.14159265358979323846;
+    const double exponent = -0.5 * (a * a + (h >= 3 ? h * h : 0.0));
+    const double shift = exponent < -660 ? 512.0 : 0.0;
+    const double density = std::exp(exponent + shift);
+    double scaled;
+    if (h >= 3) {
+        // Phi(z) - 2 T(z, shape) loses digits when the terms nearly agree.
+        // Integrate the positive remainder of Owen's integral, reflecting the
+        // upper tail as needed. Substitute a*u = h + t/h, h = -z*shape.
+        const double sum = integrate_skew_tail([=](double t) {
+            const double v = t / h, u = h + v;
+            return std::exp(-t - 0.5 * v * v) / (a * a + u * u);
+        });
+        scaled = density * (a / h) * sum / pi;
+    } else {
+        // For a >= 37 even a nearly symmetric tail can underflow before
+        // subtraction or doubling. Integrate the density at a + t/a,
+        // factoring out the normal density at a. This also covers h = 0.
+        const double sum = integrate_skew_tail([=](double t) {
+            const double v = t / a;
+            return std::exp(-t - 0.5 * v * v) * std::erfc(h * (1 + v / a) / std::sqrt(2.0));
+        });
+        scaled = density * sum / (a * std::sqrt(2 * pi));
+    }
+    // Round the two-sided probability only after doubling. The one-sided
+    // probability can already have rounded to zero in the subnormal range.
+    const double factor = shift == 0 ? 1.0 : std::exp(-512.0);
+    const double p = scaled * factor, both = (2 * scaled) * factor;
+    return z < 0 ? SkewTails{p, 1 - p, both} : SkewTails{1 - p, p, both};
+}
+inline SkewTails skew_tails(const boost::math::skew_normal_distribution<double> &sn,
+                            double statistic) {
+    const double z = (statistic - sn.location()) / sn.scale(), h = -z * sn.shape();
+    if (h >= 3 || std::abs(z) >= 37)
+        return integrated_skew_tails(z, h);
+    const double l = std::clamp(boost::math::cdf(sn, statistic), 0.0, 1.0);
+    const double r = std::clamp(boost::math::cdf(boost::math::complement(sn, statistic)), 0.0, 1.0);
+    return {l, r, std::min(1.0, 2 * std::min(l, r))};
+}
+} // namespace detail
 inline double skew_normal_tail(const SkewFit &fit, double statistic, Side side) {
     boost::math::skew_normal_distribution<double> sn(fit.location, fit.scale, fit.shape);
-    double l = std::clamp(boost::math::cdf(sn, statistic), 0.0, 1.0),
-           r = std::clamp(boost::math::cdf(boost::math::complement(sn, statistic)), 0.0, 1.0);
-    return side == Side::left ? l : side == Side::right ? r : std::min(1.0, 2 * std::min(l, r));
+    const auto p = detail::skew_tails(sn, statistic);
+    return side == Side::left ? p.left : side == Side::right ? p.right : p.both;
 }
 namespace detail {
 // The smallest count c with P(Poisson(4^j) >= c) < 1/100, for j = 0, 1, ...
@@ -1297,16 +1355,14 @@ inline std::size_t poisson_limit_power_of_four(std::size_t j) {
 // statistic. `sorted`: the fitted values in ascending order.
 inline bool skew_normal_tail_is_sound(const SkewFit &fit, const Vector &sorted, double statistic,
                                       Side side, double &expected_beyond) {
-    using boost::math::cdf;
     using boost::math::complement;
     using boost::math::quantile;
     const std::size_t n = sorted.size();
     const double size = static_cast<double>(n), level = 0.01;
     boost::math::skew_normal_distribution<double> sn(fit.location, fit.scale, fit.shape);
-    const double left = std::clamp(cdf(sn, statistic), 0.0, 1.0),
-                 right = std::clamp(cdf(complement(sn, statistic)), 0.0, 1.0);
-    const bool upper = side == Side::right || (side == Side::both && right < left);
-    expected_beyond = size * (upper ? right : left);
+    const auto p = skew_tails(sn, statistic);
+    const bool upper = side == Side::right || (side == Side::both && p.right < p.left);
+    expected_beyond = size * (upper ? p.right : p.left);
     // Draws at least as extreme as x on that side.
     const auto beyond = [&](double x) {
         return upper ? static_cast<std::size_t>(sorted.end() -
@@ -1319,8 +1375,8 @@ inline bool skew_normal_tail_is_sound(const SkewFit &fit, const Vector &sorted, 
         !(boost::math::gamma_p(static_cast<double>(observed), expected_beyond) >= level))
         return false;
     const double extreme = upper ? sorted.back() : sorted.front();
-    const double beyond_extreme =
-        size * std::clamp(upper ? cdf(complement(sn, extreme)) : cdf(sn, extreme), 0.0, 1.0);
+    const auto tails = skew_tails(sn, extreme);
+    const double beyond_extreme = size * (upper ? tails.right : tails.left);
     if (!(beyond_extreme >= level))
         return false;
     std::size_t j = 0;
@@ -1460,7 +1516,7 @@ class NullStages {
     NullStages(const ResampleOptions &o, double statistic) : o_(o) {
         out_.statistic = statistic;
         counting_ = o_.budgets.size();
-        null_.reserve(o_.budgets.back());
+        // Most pairs stop at the screen. Allocate later stages only on promotion.
         if (const std::size_t confirmation = o_.confirmation_draws())
             o_.budgets.push_back(confirmation);
         null_.resize(o_.budgets.front());

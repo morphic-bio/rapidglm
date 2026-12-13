@@ -26,14 +26,16 @@ __all__ = ["GLM"]
 
 
 def _native(family):
-    link = family.link
-    if isinstance(family, families.Gaussian) and isinstance(link, links.Identity):
+    # Some statsmodels links (including Probit) subclass Logit but change
+    # the inverse link. Delegate any unrecognized family or link to statsmodels.
+    link = type(family.link)
+    if type(family) is families.Gaussian and link is links.Identity:
         return "gaussian", None
-    if isinstance(family, families.Poisson) and isinstance(link, links.Log):
+    if type(family) is families.Poisson and link is links.Log:
         return "poisson", None
-    if isinstance(family, families.Binomial) and isinstance(link, links.Logit):
+    if type(family) is families.Binomial and link is links.Logit:
         return "binomial", None
-    if isinstance(family, families.NegativeBinomial) and isinstance(link, links.Log):
+    if type(family) is families.NegativeBinomial and link is links.Log:
         return "nb", 1.0 / family.alpha
     return None, None
 
