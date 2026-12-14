@@ -177,3 +177,112 @@ BOOST_AUTO_TEST_CASE(sceptre_recipe_routes_treatment_and_nt_subsets) {
         BOOST_TEST(parallel.tests[i].log2fc == baseline.tests[i].log2fc);
     }
 }
+
+BOOST_AUTO_TEST_CASE(pareto_tail_fit_and_limits) {
+    // Midpoints of equal-probability intervals give a deterministic sample.
+    for (double shape : {-.25, 0., .25}) {
+        Vector excess;
+        for (int i = 0; i < 4000; ++i) {
+            const double x = -std::log((i + .5) / 4000);
+            excess.push_back(1.4 * (shape == 0 ? x : std::expm1(shape * x) / shape));
+        }
+        const auto tail = pareto::fit(excess);
+        BOOST_REQUIRE(tail);
+        BOOST_CHECK_SMALL(tail->shape - shape, .003);
+        BOOST_CHECK_SMALL(tail->scale - 1.4, .003);
+    }
+    BOOST_CHECK(!pareto::fit(Vector(99, 1)));
+    BOOST_CHECK(!pareto::fit(Vector(300, 1)));
+    BOOST_CHECK_SMALL(pareto::log_survival(4, 0, 2) + 2, 1e-14);
+    BOOST_CHECK_SMALL(pareto::log_survival(4, 1e-12, 2) + 2, 1e-11);
+    const ParetoRule rule{.95, 2., .1};
+    pareto::Model m{ParetoStatus::tail, {-.1, 1., 100}, 4., 0., 2000};
+    auto p = m.predict(.003, rule);
+    BOOST_CHECK(p.status == ParetoStatus::tail);
+    BOOST_CHECK_SMALL(p.p - .1 * std::exp(-2), 1e-14);
+    m.tail.shape = .95;
+    BOOST_CHECK_SMALL(m.predict(.003, rule).p - .1 / 3., 1e-14);
+    m.tail.shape = -.4;
+    m.excess = 20;
+    BOOST_CHECK(m.predict(.003, rule).status == ParetoStatus::endpoint);
+    BOOST_CHECK_EQUAL(m.predict(.003, rule).p, .003);
+    m.tail.shape = -.1;
+    m.excess = 2000;
+    BOOST_CHECK(m.predict(.003, rule).status == ParetoStatus::invalid_probability);
+    BOOST_CHECK_EQUAL(m.predict(.003, rule).p, .003);
+    BOOST_CHECK_THROW(pareto::validate(ParetoRule{.8, 1., 0.}), std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(pareto_preserves_a_sequential_p_value) {
+    ResampleOptions options;
+    options.budgets = {24999};
+    options.screen = 0;
+    options.early_stop = .002;
+    options.retain_null = true;
+    detail::NullStages stages(options, 0.);
+    // The 25th right-tail draw arrives after 20,000 draws. Both the raw
+    // probability and draw count alone would select this pair for a refit.
+    std::fill_n(stages.null(), stages.end(), -1.);
+    std::fill_n(stages.null() + 20000, 25, 1.);
+    BOOST_REQUIRE(stages.next());
+    const auto &r = stages.result();
+    BOOST_REQUIRE(r.valid && r.sequential_stop && r.draws >= 19999 && r.p_value < .01);
+    BOOST_CHECK(!pareto::selected(r));
+}
+
+BOOST_AUTO_TEST_CASE(pareto_control_selection_and_fallback) {
+    const ParetoRule base{.95, 1., 0.};
+    ResampleResult r;
+    r.draws = 10000;
+    r.valid = true;
+    r.p_value = .01;
+    BOOST_CHECK(!pareto::selected(r));
+    r.draws = 19999;
+    BOOST_CHECK(pareto::selected(r));
+    r.used_approximation = true;
+    BOOST_CHECK(!pareto::selected(r));
+    r.draws = 10000;
+    r.p_value = .001;
+    BOOST_CHECK(pareto::selected(r));
+    BOOST_CHECK_THROW(pareto::scores(r), std::invalid_argument);
+    r.statistic = 5;
+    r.null_statistics.resize(r.draws);
+    BOOST_CHECK_THROW(pareto::model(r.null_statistics, r.statistic, 1.), std::invalid_argument);
+    r.null_statistics[0] = std::numeric_limits<double>::quiet_NaN();
+    BOOST_CHECK(pareto::scores(r).empty());
+    r.null_statistics[0] = 0.;
+    ParetoCalibration flat({{"a", 0}, {"b", 1}});
+    flat.observe("a", r);
+    flat.observe("b", r);
+    BOOST_CHECK_THROW(flat.rule(), std::invalid_argument);
+    auto failed = pareto::model(r.null_statistics, r.statistic, .95).predict(r.p_value, base);
+    BOOST_CHECK(failed.status == ParetoStatus::fit_failed);
+    BOOST_CHECK_EQUAL(failed.p, r.p_value);
+    for (std::size_t i = 0; i < r.draws; ++i) {
+        const double u = (i + .5) / r.draws;
+        r.null_statistics[i] = u < .5 ? std::log(2 * u) : -std::log(2 * (1 - u));
+    }
+    auto right = pareto::model(r.null_statistics, r.statistic, .95).predict(r.p_value, base);
+    auto left = pareto::model(r.null_statistics, -r.statistic, .95).predict(r.p_value, base);
+    BOOST_REQUIRE(right.status == ParetoStatus::tail);
+    BOOST_CHECK_SMALL(right.p - std::exp(-5.), .0002);
+    BOOST_CHECK_SMALL(left.p - right.p, 1e-7);
+    auto mid = pareto::model(r.null_statistics, 0, .95).predict(r.p_value, base);
+    BOOST_CHECK(mid.status == ParetoStatus::central);
+    BOOST_CHECK_EQUAL(mid.p, 1.);
+    ParetoCalibration controls({{"a", 0}, {"b", 1}});
+    controls.observe("a", r);
+    BOOST_CHECK_THROW(controls.rule(), std::invalid_argument);
+    r.p_value = .4;
+    r.null_statistics.clear();
+    controls.observe("b", r);
+    const auto g = controls.grid(), omit = pareto::without(g, controls.folds().at(0));
+    BOOST_CHECK_EQUAL(g[0].pairs, 2U);
+    BOOST_CHECK_EQUAL(g[0].fitted, 1U);
+    BOOST_CHECK_EQUAL(g[0].hits[0], 1U);
+    BOOST_CHECK_EQUAL(omit[0].pairs, 1U);
+    BOOST_CHECK_EQUAL(omit[0].fitted, 0U);
+    BOOST_CHECK_EQUAL(omit[0].hits[0], 0U);
+    BOOST_CHECK_EQUAL(pareto::best(omit), 0U);
+    BOOST_CHECK_NO_THROW(pareto::validate(controls.rule()));
+}

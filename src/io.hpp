@@ -1022,10 +1022,14 @@ inline void scan_table(std::ostream &out, const std::vector<ScanResult> &results
         out << '\t' << r.draws << '\t' << r.approximation << '\n';
     }
 }
-inline void pair_table(std::ostream &out, const std::vector<PairResult> &tests) {
+inline void pair_table(std::ostream &out, const std::vector<PairResult> &tests,
+                       bool pareto = false) {
     out << "response\ttarget\tguide\tkind\tstatus\tcells\tnonzero_treatment\tnonzero_"
            "control\tdraws\tapproximation\tstatistic\tp_value\tadjusted_p\tlog2fc\tlog2fc_"
-           "se\tsceptre_mean_ratio\tmean_ratio_log2\n";
+           "se\tsceptre_mean_ratio\tmean_ratio_log2";
+    if (pareto)
+        out << "\tp_native\tpareto_status";
+    out << '\n';
     for (const auto &r : tests) {
         out << r.response << '\t' << r.target << '\t' << r.guide << '\t' << static_cast<int>(r.kind)
             << '\t' << r.status << '\t' << r.cells << '\t' << r.nonzero_treatment << '\t'
@@ -1034,6 +1038,11 @@ inline void pair_table(std::ostream &out, const std::vector<PairResult> &tests) 
                          r.sceptre_mean_ratio, r.mean_ratio_log2}) {
             out << '\t';
             value(out, v);
+        }
+        if (pareto) {
+            out << '\t';
+            value(out, r.native_p);
+            out << '\t' << pareto_status(r.pareto_status);
         }
         out << '\n';
     }

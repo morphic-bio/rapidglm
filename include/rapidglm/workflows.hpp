@@ -2,6 +2,7 @@
 #include "batch_scoring.hpp"
 #include "hypothesis.hpp"
 #include "mergeable_null.hpp"
+#include "pareto.hpp"
 #include "resampling.hpp"
 #include "shrinkage.hpp"
 #include <atomic>
@@ -457,6 +458,10 @@ struct SceptreOptions {
     // Separate from cached samplers, cached draws and per-response workspace.
     // A worker always admits at least one pair and one sampler block.
     std::size_t batch_workspace_bytes = std::size_t(2) << 30;
+    // Fit once on an explicit control panel, or apply a frozen rule before BH.
+    // The collector is owned by the caller and lives for the duration of sceptre().
+    ParetoCalibration *pareto_controls = nullptr;
+    std::optional<ParetoRule> pareto_rule;
 };
 struct PairResult {
     std::size_t response = 0;
@@ -467,6 +472,8 @@ struct PairResult {
     double statistic = nan, p_value = nan, adjusted_p = 1, log2fc = nan, log2fc_se = nan,
            sceptre_mean_ratio = nan, mean_ratio_log2 = nan;
     bool approximation = false;
+    ParetoStatus pareto_status = ParetoStatus::native;
+    double native_p = nan;
 };
 struct QQPoint {
     double expected, observed, lower, upper;
@@ -885,6 +892,29 @@ inline SceptreSetup sceptre_setup(const Matrix &design, const Responses &respons
                 assignments.cols == guides.size(),
             "perturbation input dimensions mismatch");
     require(!o.high_moi || !o.nt_controls, "high MOI requires complement controls");
+    if (o.pareto_rule || o.pareto_controls) {
+        require(!(o.pareto_rule && o.pareto_controls), "train or apply a Pareto rule, not both");
+        require(
+            o.high_moi && o.crt && o.integration == Integration::union_guides &&
+                o.resampling.side == Side::both && o.resampling.approximate &&
+                o.resampling.fit_check == FitCheck::strict,
+            "Pareto requires high-MOI two-sided CRT, union guides and strict skew_normal staging");
+        if (o.pareto_rule)
+            pareto::validate(*o.pareto_rule);
+        if (o.pareto_controls) {
+            const auto &targets = o.pareto_controls->targets();
+            std::set<std::string> seen;
+            std::set<std::pair<std::string, std::size_t>> identities;
+            for (const auto &p : pairs) {
+                require(p.kind != PairKind::positive_control && targets.count(p.target),
+                        "Pareto training accepts only designated control targets");
+                require(identities.emplace(p.target, p.response).second,
+                        "duplicate Pareto control pair");
+                seen.insert(p.target);
+            }
+            require(seen.size() == targets.size(), "missing declared Pareto control target");
+        }
+    }
     require(!o.reuse_draws || !o.crt || !o.nt_controls,
             "reuse_draws requires permutation resampling or CRT with complement controls");
     require(!o.shared_screen || (o.crt && !o.nt_controls),
@@ -1204,6 +1234,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                              const std::vector<Pair> &pairs, const CellQC &qc = {},
                              const SceptreOptions &o = {}, const SceptreShard &shard = {}) {
     const vmath::DivisionScope division_scope(o.model.division);
+    require(!o.pareto_controls || (!shard.tasks && !shard.results),
+            "fit a Pareto rule on a complete, unsharded control panel");
     auto setup = detail::sceptre_setup(design, responses, assignments, guides, pairs, qc, o);
     const auto n = responses.rows;
     const auto &cells = setup.cells;
@@ -1678,7 +1710,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                 job->resampling.prescreen_test_id = screen.test;
             }
         }
-        job->resampling.retain_null = false;
+        job->resampling.retain_null = o.pareto_controls || o.pareto_rule.has_value();
         job->resampling.parallel_draws = o.parallel_draws;
         detail::check_budgets(job->resampling);
         job->target = &target;
@@ -1787,6 +1819,22 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         r.p_value = result.p_value;
         r.draws = result.draws;
         r.approximation = result.used_approximation;
+        if (o.pareto_controls)
+            o.pareto_controls->observe(r.target, result);
+        if (o.pareto_rule) {
+            r.native_p = result.p_value;
+            if (pareto::selected(result)) {
+                const auto fit =
+                    pareto::model(pareto::scores(result), r.statistic, o.pareto_rule->q);
+                const auto estimate = fit.predict(r.native_p, *o.pareto_rule);
+                r.p_value = estimate.p;
+                r.pareto_status = estimate.status;
+                if (estimate.status == ParetoStatus::tail)
+                    r.approximation = true;
+                if (estimate.status == ParetoStatus::central)
+                    r.approximation = false;
+            }
+        }
         double observed = 0, expected = 0;
         for (auto i : *job.treated) {
             observed += y[i];

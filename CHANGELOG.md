@@ -16,6 +16,9 @@
 - Preserve unsupported links through the statsmodels fallback and reject
   unknown Python family names. Preserve the theta SE when R omits the
   response. Report unusable control subsets in Rust size factor estimation.
+- Add optional [control-calibrated Pareto tails](docs/CLI.md#optional-pareto-tails)
+  to the high-MOI SCEPTRE workflow in C++ and the CLI. The default
+  analysis and its output columns are unchanged.
 
 ## 1.7.0 (2026-11-22)
 

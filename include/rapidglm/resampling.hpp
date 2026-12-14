@@ -1171,6 +1171,7 @@ struct ResampleResult {
     std::size_t draws = 0;
     bool valid = false, used_approximation = false;
     Vector null_statistics;
+    bool sequential_stop = false;
 };
 inline double empirical_tail(const Vector &null, double observed, Side side) {
     require(!null.empty() && std::isfinite(observed), "invalid empirical tail input");
@@ -1497,6 +1498,7 @@ class NullStages {
                                             : std::min(1.0, 2 * hd / std::max(at_below, at_above));
         out_.p_value = std::max(p, stage_p(h));
         out_.draws = decided_at_;
+        out_.sequential_stop = true;
         out_.valid = true;
         if (o_.retain_null) {
             null_.resize(decided_at_);

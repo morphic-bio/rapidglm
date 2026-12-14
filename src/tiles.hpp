@@ -201,7 +201,8 @@ inline std::vector<FitResult> read_nulls(const std::string &path) {
 // Tile records: one row per task, doubles in hexadecimal so they round-trip
 // exactly.
 inline void write_tile(const std::string &path, const std::vector<std::size_t> &tasks,
-                       const std::vector<PairResult> &records, double seconds, int threads) {
+                       const std::vector<PairResult> &records, double seconds, int threads,
+                       bool pareto = false) {
     write_atomically(path, [&](std::ostream &out) {
         out << "# rapidglm-tile-1 tasks=" << tasks.size() << " seconds=" << std::setprecision(6)
             << seconds << " threads=" << threads << '\n';
@@ -212,8 +213,10 @@ inline void write_tile(const std::string &path, const std::vector<std::size_t> &
                 << static_cast<int>(r.kind) << '\t' << r.status << '\t' << r.cells << '\t'
                 << r.nonzero_treatment << '\t' << r.nonzero_control << '\t' << r.draws << '\t'
                 << r.approximation << '\t' << r.statistic << '\t' << r.p_value << '\t' << r.log2fc
-                << '\t' << r.log2fc_se << '\t' << r.sceptre_mean_ratio << '\t' << r.mean_ratio_log2
-                << '\n';
+                << '\t' << r.log2fc_se << '\t' << r.sceptre_mean_ratio << '\t' << r.mean_ratio_log2;
+            if (pareto)
+                out << '\t' << r.native_p << '\t' << static_cast<int>(r.pareto_status);
+            out << '\n';
         }
     });
 }
@@ -225,7 +228,7 @@ inline double hex_number(const std::string &s) {
     return v;
 }
 inline std::size_t read_tile(const std::string &path, std::vector<PairResult> &records,
-                             std::vector<unsigned char> &seen) {
+                             std::vector<unsigned char> &seen, bool pareto = false) {
     auto in = input(path);
     std::string line;
     std::size_t rows = 0;
@@ -239,7 +242,7 @@ inline std::size_t read_tile(const std::string &path, std::vector<PairResult> &r
                 f.push_back(line.substr(begin, i - begin));
                 begin = i + 1;
             }
-        require(f.size() == 17, "corrupt tile row in " + path);
+        require(f.size() == (pareto ? 19U : 17U), "corrupt tile row in " + path);
         const auto task = static_cast<std::size_t>(std::stoull(f[0]));
         require(task < records.size() && !seen[task], "tile task out of range or repeated");
         seen[task] = 1;
@@ -260,6 +263,11 @@ inline std::size_t read_tile(const std::string &path, std::vector<PairResult> &r
         r.log2fc_se = hex_number(f[14]);
         r.sceptre_mean_ratio = hex_number(f[15]);
         r.mean_ratio_log2 = hex_number(f[16]);
+        if (pareto) {
+            r.native_p = hex_number(f[17]);
+            r.pareto_status = static_cast<ParetoStatus>(std::stoi(f[18]));
+            pareto_status(r.pareto_status);
+        }
         ++rows;
     }
     return rows;
@@ -386,7 +394,7 @@ sceptre_tiled(TileRun &t, const Matrix &design, const Responses &responses,
         }
         const double seconds =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-        tiles::write_tile(path, tasks, records, seconds, o.threads);
+        tiles::write_tile(path, tasks, records, seconds, o.threads, o.pareto_rule.has_value());
         ++t.computed;
         t.computed_seconds += seconds;
     };
@@ -405,7 +413,7 @@ sceptre_tiled(TileRun &t, const Matrix &design, const Responses &responses,
     for (std::size_t k = 0; k < t.tiles; ++k) {
         const auto path = tiles::tile_path(t, k);
         require(std::filesystem::exists(path), "tile missing for the merge: " + path);
-        rows += tiles::read_tile(path, records, seen);
+        rows += tiles::read_tile(path, records, seen, o.pareto_rule.has_value());
     }
     require(rows == task_count, "tiles do not cover every task");
     shard.results = &records;

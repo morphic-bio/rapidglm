@@ -1,5 +1,6 @@
 #include "edger_cli.hpp"
 #include "io.hpp"
+#include "pareto_cli.hpp"
 #include "qtl_cli.hpp"
 #include "tiles.hpp"
 #include <chrono>
@@ -40,11 +41,32 @@ int main(int argc, char **argv) {
                                 std::istreambuf_iterator<char>());
         std::istringstream config_stream(config_text);
         boost::property_tree::read_json(config_stream, config);
+        const bool train_pareto = config.count("pareto_controls");
+        const bool apply_pareto = config.count("pareto_rule");
+        std::unique_ptr<ParetoCalibration> training;
+        std::optional<ParetoRule> frozen;
+        if (train_pareto || apply_pareto) {
+            require(command == "sceptre", "Pareto is a sceptre option");
+            require(config.count("pareto_controls") + config.count("pareto_rule") == 1,
+                    "supply exactly one of pareto_controls and pareto_rule");
+            if (train_pareto) {
+                require(!config.count("targets") && !config.count("checkpoint_dir"),
+                        "fit Pareto settings on a single explicit control panel");
+                training = std::make_unique<ParetoCalibration>(
+                    io::read_pareto_controls(config.get<std::string>("pareto_controls")));
+            } else
+                frozen = io::read_pareto_rule(config.get<std::string>("pareto_rule"));
+        }
         const vmath::DivisionScope division(
             config.count("division") ? vmath::parse_division(config.get<std::string>("division"))
                                      : DivisionMode::inherit);
         std::map<std::string, std::string> hashes;
         hashes[argv[2]] = io::file_sha1(argv[2]);
+        for (const auto key : {"pareto_controls", "pareto_rule"})
+            if (config.count(key)) {
+                const auto path = config.get<std::string>(key);
+                hashes[path] = io::file_sha1(path);
+            }
         if (command == "qtl")
             return io::run_qtl(config, argv[2], hashes, start);
         if (command == "edger-ql")
@@ -390,6 +412,8 @@ int main(int argc, char **argv) {
                                                       : PairKind::discovery});
             }
             SceptreOptions o;
+            o.pareto_controls = training.get();
+            o.pareto_rule = frozen;
             o.model = options;
             o.null_model = null_model == "sceptre" ? FitMethod::sceptre_null : FitMethod::direct;
             o.threads = threads;
@@ -640,7 +664,11 @@ int main(int argc, char **argv) {
                 result = std::move(*merged);
             }
             warn_samplers(samplers_rebuilt);
-            io::pair_table(out, result.tests);
+            if (training)
+                io::write_pareto_rule(prefix + ".pareto.json", *training,
+                                      hashes.at(config.get<std::string>("pareto_controls")),
+                                      hashes.at(config.get<std::string>("pairs")));
+            io::pair_table(out, result.tests, apply_pareto);
             retained = result.retained_cells;
             calibration = result.calibration_rejections;
             power = result.power_rejections;
@@ -733,6 +761,11 @@ int main(int argc, char **argv) {
         io::quoted(record, version);
         record << ",\n  \"command\": ";
         io::quoted(record, command);
+        if (training || frozen) {
+            record << ",\n  \"pareto\": {\"mode\":\"" << (training ? "train" : "apply") << "\",";
+            io::rule_fields(record, training ? training->rule() : *frozen);
+            record << "}";
+        }
 #ifdef RAPIDGLM_LAPACK_SOLVES
         record << ",\n  \"lapack_solves\": true";
 #else
