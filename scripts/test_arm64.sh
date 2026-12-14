@@ -18,7 +18,7 @@ sed -i 's/^Types: deb$/Types: deb\nArchitectures: amd64/' /etc/apt/sources.list.
 cat > /etc/apt/sources.list.d/arm64.sources <<SOURCES
 Types: deb
 URIs: http://ports.ubuntu.com/ubuntu-ports
-Suites: noble noble-updates
+Suites: noble noble-updates noble-security
 Components: main universe
 Architectures: arm64
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
