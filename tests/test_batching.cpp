@@ -636,6 +636,32 @@ bool same_record(const PairResult &a, const PairResult &b) {
 }
 } // namespace
 
+BOOST_AUTO_TEST_CASE(sceptre_legacy_defaults_follow_the_tail_policy) {
+    SceptreOptions o;
+    BOOST_TEST((o.effective_fit_check() == FitCheck::ks));
+    BOOST_TEST(o.reuse_by_target());
+    BOOST_TEST(o.resampling.confirmation_draws() == 0u);
+    o.crt = true;
+    BOOST_TEST(!o.reuse_by_target()); // NT controls require independent CRT draws
+    o.nt_controls = false;
+    BOOST_TEST(o.reuse_by_target());
+    o.shared_screen = true;
+    BOOST_TEST(!o.reuse_by_target());
+    o.shared_screen = false;
+    o.resampling.confirm = 99999;
+    BOOST_TEST((o.effective_fit_check() == FitCheck::strict));
+    BOOST_TEST(!o.reuse_by_target());
+    o.resampling.confirm = ResampleOptions::automatic_confirm;
+    o.resampling.fit_check = FitCheck::strict;
+    BOOST_TEST(!o.reuse_by_target());
+    BOOST_TEST(o.resampling.confirmation_draws() == 199999u);
+    o.reuse_draws = true;
+    BOOST_TEST(o.reuse_by_target());
+    o.resampling.fit_check = FitCheck::ks;
+    o.reuse_draws = false;
+    BOOST_TEST(!o.reuse_by_target());
+}
+
 BOOST_AUTO_TEST_CASE(shared_permutations_are_shared_by_a_targets_genes_at_low_moi) {
     // Low MOI: NT controls and permutations. Response 8 is a copy of response 2:
     // with shared permutations their pairs with a target agree exactly; with
@@ -694,7 +720,7 @@ BOOST_AUTO_TEST_CASE(shared_permutations_are_shared_by_a_targets_genes_at_low_mo
         BOOST_TEST(differ > 0u);
         BOOST_TEST(second_stage > 0u);
         // Genes of one target share a set of permutations, so the p-values of
-        // the shared run differ from the default's.
+        // the shared run differ from independent draws.
         std::size_t moved = 0;
         for (std::size_t k = 0; k < shared.tests.size(); ++k)
             moved += shared.tests[k].p_value != fresh.tests[k].p_value &&
@@ -749,8 +775,7 @@ BOOST_AUTO_TEST_CASE(shared_permutations_are_shared_by_a_targets_genes_at_low_mo
                     }
                 }
         }
-        // The default is off, and unchanged by being stated.
-        BOOST_TEST(!SceptreOptions{}.reuse_draws);
+        BOOST_TEST(SceptreOptions{}.reuse_by_target());
     }
     // Low MOI with CRT and NT controls still cannot share draws.
     SceptreOptions low;
@@ -854,7 +879,7 @@ BOOST_AUTO_TEST_CASE(sharded_runs_equal_a_single_run) {
     }
 }
 
-BOOST_AUTO_TEST_CASE(shared_screen_keeps_the_default_records_of_pairs_it_passes) {
+BOOST_AUTO_TEST_CASE(shared_screen_keeps_independent_records_of_pairs_it_passes) {
     const auto d = screen_data();
     auto run = [&](bool shared, int threads, std::size_t draw_cache) {
         SceptreOptions o;
@@ -865,6 +890,7 @@ BOOST_AUTO_TEST_CASE(shared_screen_keeps_the_default_records_of_pairs_it_passes)
         o.min_nonzero = 3;
         o.resampling.budgets = {99, 999};
         o.resampling.screen = 0.2; // send some pairs to the second stage
+        o.reuse_draws = false;     // Compare promoted pairs to their independent streams.
         o.shared_screen = shared;
         o.shared_screen_p = 0.4;
         o.threads = threads;
@@ -995,6 +1021,7 @@ BOOST_AUTO_TEST_CASE(sequential_screen_in_sceptre_keeps_the_screened_in_records)
         o.resampling.budgets = {99, 999};
         o.resampling.screen = 0.2;
         o.resampling.sequential_screen = sequential;
+        o.reuse_draws = false; // Compare promoted pairs to their independent streams.
         o.shared_screen = shared;
         o.shared_screen_p = 0.4;
         o.threads = threads;

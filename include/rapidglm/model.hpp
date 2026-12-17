@@ -1,5 +1,8 @@
 #pragma once
 #include "lapack.hpp"
+#ifdef RAPIDGLM_BENCH_OPENBLAS
+#include "openblas_trial.hpp"
+#endif
 #include "vmath.hpp"
 #include <algorithm>
 #include <array>
@@ -147,6 +150,94 @@ struct FitResult {
     }
 };
 namespace detail {
+#if defined(RAPIDGLM_NEWTON_TRIAL) && defined(RAPIDGLM_VMATH_AVX2)
+// The inverse norm and the final covariance solve against every column of I.
+// Eight right-hand sides at a time preserve the order within each solve.
+__attribute__((target("avx2"))) inline double trial_inverse(const Matrix &l, const Vector &scale,
+                                                            Matrix *output) {
+    const auto p = l.rows;
+    Vector tmp(p * 8);
+    double norm = 0;
+    for (std::size_t c = 0; c < p; c += 8) {
+        std::fill(tmp.begin(), tmp.end(), 0.);
+        const auto width = std::min<std::size_t>(8, p - c);
+        for (std::size_t j = 0; j < width; ++j)
+            tmp[(c + j) * 8 + j] = 1;
+        for (std::size_t i = c; i < p; ++i) {
+            double *row = tmp.data() + 8 * i;
+            for (std::size_t k = c; k < i; ++k)
+                for (int j = 0; j < 8; ++j)
+                    row[j] -= l(i, k) * tmp[k * 8 + j];
+            for (int j = 0; j < 8; ++j)
+                row[j] /= l(i, i);
+        }
+        for (std::size_t i = p; i-- > 0;) {
+            double *row = tmp.data() + 8 * i;
+            for (std::size_t k = i + 1; k < p; ++k)
+                for (int j = 0; j < 8; ++j)
+                    row[j] -= l(k, i) * tmp[k * 8 + j];
+            for (int j = 0; j < 8; ++j)
+                row[j] /= l(i, i);
+        }
+        if (output) {
+            for (std::size_t i = 0; i < p; ++i)
+                for (std::size_t j = 0; j < width; ++j)
+                    (*output)(i, c + j) = tmp[8 * i + j] / scale[i] / scale[c + j];
+        } else {
+            double sums[8] = {};
+            for (std::size_t i = 0; i < p; ++i)
+                for (int j = 0; j < 8; ++j)
+                    sums[j] += std::abs(tmp[i * 8 + j]);
+            norm = std::max(norm, *std::max_element(sums, sums + width));
+        }
+    }
+    return norm;
+}
+
+// Keep the scalar path's groups of four observations and operation order.
+// A vector straddling the diagonal may also fill upper-triangle entries,
+// which are replaced at the end.
+template <std::size_t fixed = 0>
+__attribute__((target("avx2"))) inline Matrix trial_crossprod(const Matrix &x, const Vector &w) {
+    const auto p = fixed ? fixed : x.cols;
+    Matrix a(p, p);
+    std::size_t i = 0;
+    for (; i + 4 <= x.rows; i += 4) {
+        const double *r = x.values.data() + i * p;
+        for (std::size_t j = 0; j < p; ++j) {
+            const double v0 = w[i] * r[j], v1 = w[i + 1] * r[p + j], v2 = w[i + 2] * r[2 * p + j],
+                         v3 = w[i + 3] * r[3 * p + j];
+            double *row = a.values.data() + j * p;
+            std::size_t k = 0;
+            for (; k <= j && k + 4 <= p; k += 4) {
+                auto s = _mm256_mul_pd(_mm256_set1_pd(v0), _mm256_loadu_pd(r + k));
+                s = _mm256_add_pd(s, _mm256_mul_pd(_mm256_set1_pd(v1), _mm256_loadu_pd(r + p + k)));
+                s = _mm256_add_pd(
+                    s, _mm256_mul_pd(_mm256_set1_pd(v2), _mm256_loadu_pd(r + 2 * p + k)));
+                s = _mm256_add_pd(
+                    s, _mm256_mul_pd(_mm256_set1_pd(v3), _mm256_loadu_pd(r + 3 * p + k)));
+                _mm256_storeu_pd(row + k, _mm256_add_pd(_mm256_loadu_pd(row + k), s));
+            }
+            for (; k <= j; ++k)
+                row[k] += v0 * r[k] + v1 * r[p + k] + v2 * r[2 * p + k] + v3 * r[3 * p + k];
+        }
+    }
+    for (; i < x.rows; ++i)
+        for (std::size_t j = 0; j < p; ++j)
+            for (std::size_t k = 0; k <= j; ++k)
+                a(j, k) += w[i] * x(i, j) * x(i, k);
+    for (std::size_t j = 0; j < p; ++j)
+        for (std::size_t k = 0; k < j; ++k)
+            a(k, j) = a(j, k);
+    return a;
+}
+#endif
+
+#ifdef RAPIDGLM_STEP_TRIAL
+// Isolated benchmark only. Retry a standard step on any rejection.
+inline thread_local double trial_first_step = 1;
+inline thread_local std::size_t trial_evaluations = 0, trial_retries = 0;
+#endif
 // Triangular work (Cholesky factors, their solves and inverses, the QR back
 // substitution) is done in-house at every order. Defining RAPIDGLM_LAPACK_SOLVES
 // (CMake option of the same name) hands orders above Cholesky::small, and the
@@ -155,7 +246,13 @@ namespace detail {
 // level-3 kernels are chosen per processor and are not all equally reliable.
 struct Cholesky {
     static constexpr std::size_t small = 16; // scratch stays on the stack up to this order
+#ifdef RAPIDGLM_BENCH_OPENBLAS
+    static bool in_house(std::size_t order) {
+        if (openblas_trial::active)
+            return false;
+#else
     static constexpr bool in_house(std::size_t order) {
+#endif
 #ifdef RAPIDGLM_LAPACK_SOLVES
         return order <= small;
 #else
@@ -242,6 +339,12 @@ struct Cholesky {
             ok = true;
             if (!condition)
                 return;
+#if defined(RAPIDGLM_NEWTON_TRIAL) && defined(RAPIDGLM_VMATH_AVX2)
+            if (p >= small && vmath::avx2_active()) {
+                rcond = 1 / (norm * trial_inverse(l, scale, nullptr));
+                return;
+            }
+#endif
             double inverse_norm = 0, e_small[small];
             Vector e_large;
             double *e = p <= small ? e_small : (e_large.resize(p), e_large.data());
@@ -293,15 +396,22 @@ struct Cholesky {
         const auto p = scale.size();
         if (in_house(p)) {
             Matrix a(p, p);
-            double e_small[small];
-            Vector e_large;
-            double *e = p <= small ? e_small : (e_large.resize(p), e_large.data());
-            for (std::size_t c = 0; c < p; ++c) {
-                std::fill(e, e + p, 0.0);
-                e[c] = 1;
-                substitute(e, p);
-                for (std::size_t j = 0; j < p; ++j)
-                    a(j, c) = e[j] / scale[j] / scale[c];
+#if defined(RAPIDGLM_NEWTON_TRIAL) && defined(RAPIDGLM_VMATH_AVX2)
+            if (p >= small && vmath::avx2_active())
+                trial_inverse(l, scale, &a);
+            else
+#endif
+            {
+                double e_small[small];
+                Vector e_large;
+                double *e = p <= small ? e_small : (e_large.resize(p), e_large.data());
+                for (std::size_t c = 0; c < p; ++c) {
+                    std::fill(e, e + p, 0.0);
+                    e[c] = 1;
+                    substitute(e, p);
+                    for (std::size_t j = 0; j < p; ++j)
+                        a(j, c) = e[j] / scale[j] / scale[c];
+                }
             }
             // Symmetrize the explicitly solved columns.
             for (std::size_t j = 0; j < p; ++j)
@@ -473,6 +583,14 @@ struct WeightedQR {
 // updates per accumulator element, which roughly halves the time for p >= 10
 // without a BLAS dependency.
 inline Matrix crossprod(const Matrix &x, const Vector &w) {
+#ifdef RAPIDGLM_BENCH_OPENBLAS
+    if (openblas_trial::active)
+        return openblas_trial::crossprod(x, w);
+#endif
+#if defined(RAPIDGLM_NEWTON_TRIAL) && defined(RAPIDGLM_VMATH_AVX2)
+    if (x.cols >= 4 && vmath::avx2_active())
+        return x.cols == 6 ? trial_crossprod<6>(x, w) : trial_crossprod(x, w);
+#endif
     const std::size_t n = x.rows, p = x.cols;
     Matrix a(p, p);
     if (p == 0)
@@ -564,6 +682,20 @@ inline Matrix crossprod(const Matrix &x, const Vector &w, const SparseRows *rows
     return a;
 }
 inline Vector xtv(const Matrix &x, const Vector &v) {
+#ifdef RAPIDGLM_BENCH_OPENBLAS
+    if (openblas_trial::active)
+        return openblas_trial::gemv(x, v, true);
+#endif
+#ifdef RAPIDGLM_NEWTON_TRIAL
+    // Specialize the common six-column case without reordering the row sums.
+    if (x.cols == 6) {
+        double sum[6]{};
+        for (std::size_t i = 0; i < x.rows; ++i)
+            for (std::size_t j = 0; j < 6; ++j)
+                sum[j] += x.values[6 * i + j] * v[i];
+        return Vector(sum, sum + 6);
+    }
+#endif
     Vector r(x.cols);
     for (std::size_t i = 0; i < x.rows; ++i)
         for (std::size_t j = 0; j < x.cols; ++j)
@@ -574,6 +706,10 @@ inline double dot(const Vector &a, const Vector &b) {
     return std::inner_product(a.begin(), a.end(), b.begin(), 0.0);
 }
 inline Vector matvec(const Matrix &a, const Vector &b) {
+#ifdef RAPIDGLM_BENCH_OPENBLAS
+    if (openblas_trial::active)
+        return openblas_trial::gemv(a, b, false);
+#endif
     Vector v(a.rows);
     for (std::size_t i = 0; i < a.rows; ++i)
         for (std::size_t j = 0; j < a.cols; ++j)
@@ -713,6 +849,18 @@ inline void exp_means(Vector &eta) {
 }
 inline Vector means(const Matrix &x, const Vector &beta, const Vector &offset, Family family,
                     const SparseRows *rows = nullptr) {
+#ifdef RAPIDGLM_NEWTON_TRIAL
+    if (family == Family::binomial && x.cols == 6 && (!rows || !rows->sparse)) {
+        Vector result(x.rows);
+        for (std::size_t i = 0; i < x.rows; ++i) {
+            double eta = 0;
+            for (std::size_t j = 0; j < 6; ++j)
+                eta += x.values[6 * i + j] * beta[j];
+            result[i] = mean_link(eta + offset[i], Family::binomial);
+        }
+        return result;
+    }
+#endif
     auto mu = matvec(x, beta, rows);
     const bool log_link = family == Family::poisson || family == Family::negative_binomial;
     for (std::size_t i = 0; i < mu.size(); ++i)
@@ -902,6 +1050,25 @@ struct CountTerms {
 inline double likelihood(const Vector &y, const Vector &mu, const Vector &a, Family f, double theta,
                          const CountTerms &terms) {
     long double ll = 0, log_theta_weight = 0;
+#ifdef RAPIDGLM_NEWTON_TRIAL
+    // Binary assignment models need only the log of the observed outcome.
+    if (f == Family::binomial) {
+        for (std::size_t i = 0; i < y.size(); ++i) {
+            if (!(a[i] > 0))
+                continue;
+            const double m = mu[i], v = y[i];
+            if (!std::isfinite(m))
+                return -std::numeric_limits<double>::infinity();
+            if (v == 0 && m > 0)
+                ll += a[i] * std::log1p(-m);
+            else if (v == 1 && m < 1)
+                ll += a[i] * std::log(m);
+            else
+                ll += a[i] * (v * std::log(m) + (1 - v) * std::log1p(-m));
+        }
+        return static_cast<double>(ll);
+    }
+#endif
     for (std::size_t i = 0; i < y.size(); ++i)
         if (a[i] > 0) {
             const double m = mu[i], v = y[i];
@@ -1718,7 +1885,14 @@ inline FitResult fit_from(const Matrix &x, const Vector &y, const FitOptions &o,
             // one-ulp change of theta would expose to the acceptance test.
             double step = 1, next_theta = theta, ln = -std::numeric_limits<double>::infinity();
             bool accepted = false;
+#ifdef RAPIDGLM_STEP_TRIAL
+            if (iteration == 0 && count_family)
+                step = detail::trial_first_step;
+#endif
             for (unsigned halve = 0; halve < 40; ++halve) {
+#ifdef RAPIDGLM_STEP_TRIAL
+                ++detail::trial_evaluations;
+#endif
                 for (std::size_t j = 0; j < p; ++j)
                     next[j] = beta[j] + step * direction[j];
                 next_theta =
@@ -1729,6 +1903,13 @@ inline FitResult fit_from(const Matrix &x, const Vector &y, const FitOptions &o,
                     accepted = true;
                     break;
                 }
+#ifdef RAPIDGLM_STEP_TRIAL
+                ++detail::trial_retries;
+                if (step > 1) {
+                    step = 1;
+                    continue;
+                }
+#endif
                 step *= 0.5;
             }
             if (!accepted) {
@@ -1866,7 +2047,14 @@ inline FitResult fit_from(const Matrix &x, const Vector &y, const FitOptions &o,
             Vector next(beta.size()), next_mu;
             double step = 1, ln = -std::numeric_limits<double>::infinity();
             bool accepted = false;
+#ifdef RAPIDGLM_STEP_TRIAL
+            if (iteration == 0 && count_family)
+                step = detail::trial_first_step;
+#endif
             for (unsigned halve = 0; halve < 40; ++halve) {
+#ifdef RAPIDGLM_STEP_TRIAL
+                ++detail::trial_evaluations;
+#endif
                 for (std::size_t j = 0; j < beta.size(); ++j)
                     next[j] = beta[j] + step * delta[j];
                 next_mu = mean_values(next);
@@ -1876,6 +2064,13 @@ inline FitResult fit_from(const Matrix &x, const Vector &y, const FitOptions &o,
                     accepted = true;
                     break;
                 }
+#ifdef RAPIDGLM_STEP_TRIAL
+                ++detail::trial_retries;
+                if (step > 1) {
+                    step = 1;
+                    continue;
+                }
+#endif
                 step *= 0.5;
             }
             if (!accepted) {

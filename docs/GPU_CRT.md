@@ -1,0 +1,97 @@
+# GPU resampling for the Gasperini screen
+
+The high-MOI SCEPTRE workflow draws new guide assignments under a conditional
+randomization null. RapidGLM can fit the guide and response models in batches
+on a GPU, keep sampling tables on the device, and generate, project and score
+draws there. CPU workers coordinate the batches, retry exceptional fits and
+adjust p-values. See [installation and API examples](GPU_SCEPTRE_C_API.md)
+for other datasets.
+
+## Whole-screen benchmark
+
+The preprint evaluates 7,418 genes against 3,776 enhancer targets in 207,324
+K562 cells from the Gasperini et al. at-scale CRISPRi screen. This gives
+28,010,368 discovery pairs, plus 5,000 negative and 130 positive controls.
+After pairwise quality control, 27,244,188 discovery pairs entered the
+Benjamini–Hochberg adjustment at 10% FDR. The controls are adjusted separately.
+
+| Workflow | Host cores | GPU | Seconds | Peak device MiB | Discoveries | Also called by R SCEPTRE |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| R SCEPTRE 0.99.0 | 8 P | — | 173,616.35 | — | 4,628 | 4,628 |
+| Strict fitted tail | 8 P | RTX 4060 | 3,651.23 | 4,476 | 3,814 | 3,740 |
+| Strict fitted tail | 8 P | RTX 4080 | 1,403.61 | 8,542 | 3,814 | 3,740 |
+| Adaptive empirical | 8 P | RTX 4060 | 3,564.72 | 3,182 | 4,336 | 4,092 |
+| Adaptive empirical | 8 E | RTX 4080 | 1,323.19 | 8,435 | 4,336 | 4,092 |
+| Adaptive empirical | 8 TR | RTX 6000 Ada | 834.62 | 8,628 | 4,336 | 4,092 |
+
+P and E denote performance and efficiency cores on Core i9-13900KF workstations.
+TR denotes Threadripper PRO 5965WX cores. The R baseline and the RTX 4080
+fitted-tail command used the same eight performance cores. Their wall times
+give 173,616.35 / 1,403.61 = **123.7×**. Timing includes startup, input, fitting,
+resampling, adjustment and output. Peaks are sampled GPU memory. Each
+combination was measured once on development builds. Host load, output size
+and the statistical procedures vary across rows. The speedups compare complete
+workflows. Shared calls measure agreement with R SCEPTRE. Assessing biological accuracy requires independent evidence.
+
+## Prepare the input
+
+Place the [GSE120861](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE120861)
+files listed in [prepare_benchmark_data.py](../scripts/prepare_benchmark_data.py)
+under `validation/local-data/gasperini2019`. From the repository root, with
+NumPy, pandas and SciPy installed, run the following commands in one shell.
+
+```sh
+root=$PWD
+bench=$root/benchmarks/gpu_newton/adaptive_projection
+python3 scripts/prepare_benchmark_data.py gasperini --output "$root/build-gpu/gas"
+cd "$root/build-gpu/gas"
+python3 "$bench/write_pairs.py"
+sha256sum pairs_tier3.tsv
+```
+
+The script expands the discovery targets across responses and retains the
+controls. The resulting TSV contains 28,015,498 data rows. Its SHA-256 is
+`8ec2eda1641b8c7f2b9e889021e5125bca2debd4e27b8c77929a5e4e54179e3a`.
+
+## Fitted-tail run on the RTX 4080
+
+Use the [CUDA build](GPU_SCEPTRE_C_API.md#build-and-install-on-linux)
+with the optional Newton optimizations. From the prepared data directory,
+run the regular CLI with the [fitted-tail configuration](../benchmarks/gpu_newton/adaptive_projection/fitted.json).
+
+```sh
+export OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export RAPIDGLM_GPU=crt RAPIDGLM_GPU_FIT=compact RAPIDGLM_GPU_ASSIGNMENT=binomial
+export RAPIDGLM_GPU_ALIAS_CACHE_MB=auto
+"$root/build-gpu/rapidglm" sceptre "$bench/fitted.json"
+```
+
+The command writes a full table, about 4.2 GiB in the measured run. The
+configuration explicitly selects the fused alias sampler, independent draw
+streams, skew-normal fitting with a strict tail check and confirmation of
+small p-values. The budgets were 499, 4,999 and 19,999 draws, with confirmation
+to 199,999. The run made 17,893,678,320 draws. The 124× result refers to these
+settings. The current GPU CLI defaults to direct empirical counting. The
+[adaptive benchmark](../benchmarks/gpu_newton/adaptive_projection/README.md)
+uses its own stopping rule and a compact result table.
+
+## Memory
+
+The regular CLI groups targets when sampling tables exceed the cache budget.
+The groups reuse null fits and feed a single adjustment per family. The
+RTX 4060 fitted-tail run used two groups. Automatic mode budgets up to half
+of the free device memory. Set `RAPIDGLM_GPU_ALIAS_CACHE_MB` for fused alias
+tables or `RAPIDGLM_GPU_HAZARD_CACHE_MB` for packed hazard tables to limit the
+budget in MiB. A zero limit streams the tables. `RAPIDGLM_GPU_CRT_LOW_VRAM=0`
+disables grouping. Leave `RAPIDGLM_GPU_CRT` unset with `alias_philox`.
+
+## Gasperini Tier 2 preset
+
+The optional `gasperini_tier2` flag in the regular CLI and bindings applies
+to the 100-target Tier 2 panel. It requires two-sided high-MOI GPU tests with
+independent fused alias draws and empirical counting. The screen starts at
+499 draws. A discovery pair is assigned p = 1 for adjustment when its smaller
+tail count reaches two at 499, 2,499, 12,499 or 49,999 draws, three at 199,999,
+or five at 999,999. Remaining discovery pairs finish at 4,999,999 draws.
+Controls passing the initial screen stop at 199,999. This preset keeps the
+original family denominator. Its cutoffs are specific to that panel.

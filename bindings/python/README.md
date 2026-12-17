@@ -46,6 +46,17 @@ phenotype are ignored. Arguments are the CLI's `qtl` keys (`family`, `window`,
 [docs/CLI.md](../../docs/CLI.md#cis-qtl-mapping-qtl). It needs C API version 5
 (`librapidglm_c` 1.6.1 or later).
 
+For [CUDA SCEPTRE](../../docs/GPU_SCEPTRE_C_API.md), load the optional GPU
+shared library and pass `device="cuda"` to `sceptre` or `sceptre_grid`.
+`rapidglm.cuda_available()` checks availability. Inspect `res.attrs["gpu_draws"]`
+for the number of draws that actually ran on the GPU.
+
+With [C API version 8](../../docs/GPU_APPLICATION_C_API.md), pass
+`device="cuda"` to `qtl` for Gaussian or NB permutations, `bulk_de` or
+`rapidglm.deseq.DeseqDataSet` for DESeq2 dispersion searches and `edger_ql`
+for TMM normalization. The default is `"cpu"`. Use `"auto"` for CPU fallback.
+Check `result.attrs["device_used"]` or `dds.uns["device_used"]` after a fit.
+
 `bulk_de`, `edger_ql`, `sceptre`, `scan`, `qtl` and `fit_batch` call `librapidglm_c` through
 ctypes ([docs/C_API.md](../../docs/C_API.md)); nothing is compiled for Python.
 Arguments take the CLI configuration keys and values

@@ -133,6 +133,8 @@ files <- list(responses = file.path(dir, "responses.mtx"), assignments = file.pa
               design = file.path(dir, "design.tsv"), guides = file.path(dir, "guides.tsv"),
               pairs = file.path(dir, "pairs.tsv"))
 cases <- list(list(moi = "high", budgets = c(199, 1999), seed = 3, threads = 4),
+              list(moi = "high", budgets = c(199, 1999), seed = 3, fit_check = "strict"),
+              list(moi = "high", budgets = c(199, 1999), seed = 3, confirm_draws = 9999),
               list(moi = "high", integration = "singleton", approximation = "no_approximation",
                    budgets = 199, seed = 9, effect_fits = "all", adjustment = "bonferroni"))
 for (case in cases) {
@@ -196,6 +198,9 @@ from_cli <- function(table) {
 }
 text <- c("target", "guide", "kind", "status")
 default <- run_r(sceptre, all_pairs)
+stopifnot(identical(attr(default, "run")$device_used, "cpu"),
+          attr(default, "run")$gpu_draws == 0,
+          identical(run_r(sceptre, all_pairs, device = "auto", batch_scoring = FALSE), default))
 # Batch scoring (the default) gives the records of scoring pair by pair.
 stopifnot(identical(run_r(sceptre, all_pairs, batch_scoring = FALSE), default))
 failed <- default$status == "failed_pair_qc"
@@ -231,16 +236,17 @@ for (case in cases) {
               run[[paste0("family_size_", kind)]] == if (sizes[[kind]] > 0) sizes[[kind]] else at_hand)
   }
   if (is.null(case$r$integration)) {
-    # The keys change the draws; the family, the adjusted p-values alone.
-    keys <- !is.null(case$r$stream_keys) || !is.null(case$r$response_ids)
+    # Shared draws use the target as their key, regardless of response IDs.
+    keys <- !is.null(case$r$stream_keys)
     stopifnot(identical(frame$p_value, default$p_value) == !keys,
-              identical(frame$adjusted_p, default$adjusted_p) == (length(case$r) == 0))
+              identical(frame$adjusted_p, default$adjusted_p) == (length(case$r) == 0 || !is.null(case$r$response_ids)))
   }
 }
 fails <- function(expr, message) {
   result <- try(expr, silent = TRUE)
   stopifnot(inherits(result, "try-error"), grepl(message, result, fixed = TRUE))
 }
+fails(run_r(sceptre, all_pairs, device = "cuda", batch_scoring = FALSE), "high-MOI")
 fails(run_r(sceptre, all_pairs, stream_keys = "name"), "should be one of")
 fails(run_r(sceptre, all_pairs, response_ids = c("a", "b")), "response_ids needs 10 IDs, got 2")
 fails(run_r(sceptre, all_pairs, response_ids = rep("a", 10)), "response IDs must be distinct")

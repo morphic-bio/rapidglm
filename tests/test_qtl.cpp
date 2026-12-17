@@ -284,6 +284,17 @@ BOOST_AUTO_TEST_CASE(qtl_singular_information_is_a_gene_status) {
     BOOST_TEST(!detail::qtl_scores(x, f, Vector(80), 1, z, nullptr, nullptr));
 }
 
+BOOST_AUTO_TEST_CASE(qtl_shifted_normal_matches_noncentral_chi_square) {
+    for (double shift : {0., 1e-6, 0.1, 0.5, 1., 2.5, 5., 10.})
+        for (double z : {0., 1e-8, 0.25, 1., 3.5, 5., 10., 15., 20., 30., 36.}) {
+            const auto tail = detail::shifted_normal_tail(z, shift);
+            const auto reference = detail::chi1_sf(z * z, shift * shift);
+            BOOST_TEST(tail >= 0.0);
+            BOOST_TEST(tail <= 1.0);
+            BOOST_TEST(tail == reference, boost::test_tools::tolerance(5e-12));
+        }
+}
+
 BOOST_AUTO_TEST_CASE(qtl_degenerate_beta_reports_missing_parameters) {
     for (double delta : {0., 1e-12, 1e-8}) {
         Vector maxima(100, 3);

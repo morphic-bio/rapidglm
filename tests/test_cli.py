@@ -437,7 +437,8 @@ class CLI(unittest.TestCase):
             path.write_text(json.dumps(dict(base, **kwargs)))
             return subprocess.run([BINARY, "sceptre", path], capture_output=True, text=True)
 
-        modes = {"default": {}, "reuse": {"reuse_draws": True},
+        modes = {"default": {}, "reuse": {"fit_check": "ks", "reuse_draws": True},
+                 "independent": {"reuse_draws": False},
                  "screen": {"shared_screen": True, "shared_screen_p": 0.5},
                  "sequential": {"sequential_screen": True},
                  "both": {"shared_screen": True, "shared_screen_p": 0.5, "sequential_screen": True},
@@ -519,7 +520,8 @@ class CLI(unittest.TestCase):
             (self.root / f"single_{name}.tsv").read_text().splitlines(), delimiter="\t"))
         for name, threshold in (("screen", 0.5), ("sequential", 0.3), ("both", 0.3)):
             stopped = 0
-            for a, b in zip(read("default"), read(name)):
+            baseline = "default" if name == "sequential" else "independent"
+            for a, b in zip(read(baseline), read(name)):
                 if a["status"] != "ok":
                     continue
                 if (a["p_value"], a["draws"]) != (b["p_value"], b["draws"]):
@@ -553,23 +555,33 @@ class CLI(unittest.TestCase):
         result = run(crt_draw="other", output=str(self.root / "bad_crt_draw"))
         self.assertEqual(result.returncode, 2)
         self.assertIn("crt_draw must be thinned/direct/hazard", result.stderr)
-        # The skew-normal fit check: strict by default, recorded, and part of a tiled plan.
+        # The default must agree with the explicit legacy settings, including the stream.
         record = json.loads((self.root / "single_default.run.json").read_text())
-        self.assertEqual(record["fit_check"], "strict")
-        result = run(fit_check="ks", output=str(self.root / "ks"))
+        self.assertEqual(record["fit_check"], "ks")
+        self.assertEqual(record["confirm_draws"], 0)
+        self.assertTrue(record["reuse_draws"])
+        self.assertEqual(read("default"), read("reuse"))
+        self.assertNotEqual(read("default"), read("independent"))
+        result = run(fit_check="strict", output=str(self.root / "strict"))
         self.assertEqual(result.returncode, 0, result.stderr)
-        ks_record = json.loads((self.root / "ks.run.json").read_text())
-        self.assertEqual(ks_record["fit_check"], "ks")
-        self.assertEqual(ks_record["confirm_draws"], 0)
-        # Confirmation draws: by default ten times the last budget (here 499), recorded;
-        # 0 turns them off; they need the strict check and must exceed the budgets.
-        self.assertEqual(record["confirm_draws"], 4999)
+        strict = json.loads((self.root / "strict.run.json").read_text())
+        self.assertEqual(strict["fit_check"], "strict")
+        self.assertFalse(strict["reuse_draws"])
+        self.assertEqual(strict["confirm_draws"], 4999)
+        result = run(approximation="no_approximation", output=str(self.root / "empirical"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        empirical = json.loads((self.root / "empirical.run.json").read_text())
+        self.assertFalse(empirical["reuse_draws"])
+        self.assertEqual(empirical["confirm_draws"], 0)
         result = run(confirm_draws=0, output=str(self.root / "no_confirm"))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads((self.root / "no_confirm.run.json").read_text())["confirm_draws"], 0)
         result = run(confirm_draws=999, output=str(self.root / "confirm"))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads((self.root / "confirm.run.json").read_text())["confirm_draws"], 999)
+        confirmed = json.loads((self.root / "confirm.run.json").read_text())
+        self.assertEqual(confirmed["confirm_draws"], 999)
+        self.assertEqual(confirmed["fit_check"], "strict")
+        self.assertFalse(confirmed["reuse_draws"])
         result = run(confirm_draws=999, fit_check="ks", output=str(self.root / "bad_confirm"))
         self.assertEqual(result.returncode, 2)
         self.assertIn("confirm_draws needs", result.stderr)
@@ -579,7 +591,7 @@ class CLI(unittest.TestCase):
         result = run(fit_check="loose", output=str(self.root / "bad_fit_check"))
         self.assertEqual(result.returncode, 2)
         self.assertIn("fit_check must be strict/ks", result.stderr)
-        result = run(fit_check="ks", phase="merge", checkpoint_dir=str(self.root / "ck_default"),
+        result = run(fit_check="strict", phase="merge", checkpoint_dir=str(self.root / "ck_default"),
                      tile_targets=2, tile_responses=2, output=str(self.root / "other_check"))
         self.assertEqual(result.returncode, 2)
         self.assertIn("holds a run with other inputs", result.stderr)
@@ -600,7 +612,7 @@ class CLI(unittest.TestCase):
         self.assertEqual((self.root / "nocache.tsv").read_bytes(), default_output)
         samplers = json.loads((self.root / "nocache.run.json").read_text())["samplers"]
         self.assertEqual(samplers["targets_rebuilt_per_pair"], targets)
-        blocks = dict(checkpoint_dir=str(self.root / "ck_blocks"), output=str(self.root / "blocks"))
+        blocks = dict(reuse_draws=False, checkpoint_dir=str(self.root / "ck_blocks"), output=str(self.root / "blocks"))
         result = run(sampler_cache_mb=0, phase="prepare", **blocks)
         self.assertEqual(result.returncode, 0, result.stderr)
         plan = (self.root / "ck_blocks" / "plan.txt").read_text()
@@ -610,7 +622,8 @@ class CLI(unittest.TestCase):
             self.assertEqual(run(phase="tile", tile=k, **blocks).returncode, 0)
         result = run(phase="merge", **blocks)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.root / "blocks.tsv").read_bytes(), default_output)
+        self.assertEqual((self.root / "blocks.tsv").read_bytes(),
+                         (self.root / "single_independent.tsv").read_bytes())
         record = json.loads((self.root / "blocks.run.json").read_text())
         self.assertEqual(record["tiles"]["tile_targets"], 1)
         # Counts are read into the compact count matrix; other responses are not.
@@ -793,7 +806,8 @@ class CLI(unittest.TestCase):
 
     def test_sceptre_streams_are_keyed_by_identity(self):
         screen = self.screen()
-        config, listed = screen["config"], screen["pairs"] + screen["positive"]
+        config = dict(screen["config"], reuse_draws=False)
+        listed = screen["pairs"] + screen["positive"]
         r, rows, record = self.sceptre_run("identity", config)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((record["stream_keys"], record["response_ids"]), ("identity", False))

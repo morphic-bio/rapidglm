@@ -301,7 +301,7 @@ sceptre_tiled(TileRun &t, const Matrix &design, const Responses &responses,
             if (key == "tile_responses")
                 planned_responses = value;
         }
-        const std::size_t sampler = crt_sampler_bytes_per_observation * layout.retained_cells;
+        const std::size_t sampler = crt_sampler_bytes(layout.retained_cells, o.crt_draw);
         if (planned_targets && planned_responses) {
             tt = planned_targets;
             tr = planned_responses;

@@ -21,6 +21,9 @@ inline int run_edger_ql(const Tree &config, const std::string &config_path, Hash
     const auto design_path = config.get<std::string>("design");
     const auto output = config.get<std::string>("output");
     require(!output.empty(), "output prefix required");
+#ifdef RAPIDGLM_DE_TRIAL
+    auto startup = gpu_newton::start_context();
+#endif
     const auto counts = read_market(responses_path);
     const auto design = read_matrix(design_path);
     const auto hypothesis = cli::hypothesis(config, design.cols);
@@ -39,7 +42,14 @@ inline int run_edger_ql(const Tree &config, const std::string &config_path, Hash
     o.threads = config.get<int>("threads", 1);
     for (const auto &path : {responses_path, design_path})
         hashes[path] = file_sha1(path);
+#ifdef RAPIDGLM_DE_TRIAL
+    if (startup.valid())
+        startup.get();
+#endif
+    const auto call_start = std::chrono::steady_clock::now();
     const auto result = edger_ql(design, counts, hypothesis, o);
+    const double call_seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - call_start).count();
     {
         std::ofstream out(output + ".tsv");
         out << "gene\tstatus\ttotal\tAveLogCPM\tlogFC\tcoefficient\tunshrunk_coefficient\tF\t"
@@ -115,7 +125,9 @@ inline int run_edger_ql(const Tree &config, const std::string &config_path, Hash
         quoted(record, sha);
         first = false;
     }
-    record << "}, \"wall_seconds\": ";
+    record << "}, \"edger_call_seconds\": ";
+    number(record, call_seconds);
+    record << ", \"wall_seconds\": ";
     number(record, seconds);
     record << "}\n";
     return 0;

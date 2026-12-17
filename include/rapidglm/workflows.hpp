@@ -1,5 +1,14 @@
 #pragma once
+#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
+#include "solver.hpp"
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#endif
 #include "batch_scoring.hpp"
+#ifdef RAPIDGLM_CUDA_TRIAL
+#include "gpu_trial.hpp"
+#endif
 #include "hypothesis.hpp"
 #include "mergeable_null.hpp"
 #include "resampling.hpp"
@@ -15,9 +24,11 @@
 #endif
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <thread>
 #include <tuple>
+#include <type_traits>
 namespace rapidglm {
 inline Matrix subset_rows(const Matrix &x, const std::vector<std::size_t> &rows) {
     Matrix out(rows.size(), x.cols);
@@ -403,25 +414,19 @@ struct SceptreOptions {
     // each pair, which is slow: SceptreResult::samplers_rebuilt counts them.
     // Results do not depend on it.
     std::size_t sampler_cache_bytes = std::numeric_limits<std::size_t>::max();
-    // CRT with complement controls only: draw each target's resamples once and
-    // score every gene against them (random streams keyed by target instead of
-    // by pair). P-values then differ from the default, which draws afresh for
-    // every pair, and tests that share a target share their resamples. The
-    // first stage's draws are kept in memory (about 4 bytes per treated cell
-    // per draw per target) within draw_cache_bytes; results do not depend on it.
-    // With permutation resampling (crt false, the low-MOI setting with NT
-    // controls) it shares one set of permutations among all of a target's pairs
-    // in the same way (streams keyed by target); nothing is stored, and the
-    // permutations of a target are those of any of its pairs.
-    bool reuse_draws = false;
+    // Share a target's CRT samples (complement controls) or permutations
+    // across responses. Unset follows the tail policy, explicit false always
+    // requests independent pairs. Use reuse_by_target() to read the decision.
+    // Stored CRT draws cost about 4 bytes per treated cell per draw per target
+    // within draw_cache_bytes. Permutations are regenerated from the same key.
+    std::optional<bool> reuse_draws;
     // CRT with complement controls only: screen each pair first with its
     // target's shared first-stage draws (ResampleOptions::prescreen). A pair
     // whose shared p-value is above shared_screen_p ends there with it; every
-    // other pair is then tested from its own draws exactly as in the default, so
-    // its p-value is the default's. A pair the default would have continued can
-    // end at the shared screen; a threshold above the default's 0.02 makes that
-    // rare and leaves small p-values unaffected. The shared draws are kept in
-    // memory within draw_cache_bytes; results do not depend on it.
+    // other pair continues on its independent stream. A pair that would have
+    // continued under independent draws can end at the shared screen. A
+    // threshold above 0.02 makes that less likely. The shared draws are kept
+    // in memory within draw_cache_bytes. Results do not depend on it.
     bool shared_screen = false;
     double shared_screen_p = 0.05;
     std::size_t draw_cache_bytes = std::size_t(8) << 30;
@@ -450,6 +455,7 @@ struct SceptreOptions {
     ResampleOptions resampling = [] {
         ResampleOptions r;
         r.screen = 0.02;
+        r.fit_check = FitCheck::sceptre_default;
         return r;
     }();
     int threads = 1;
@@ -457,6 +463,20 @@ struct SceptreOptions {
     // Separate from cached samplers, cached draws and per-response workspace.
     // A worker always admits at least one pair and one sampler block.
     std::size_t batch_workspace_bytes = std::size_t(2) << 30;
+
+    FitCheck effective_fit_check() const {
+        if (resampling.fit_check != FitCheck::sceptre_default)
+            return resampling.fit_check;
+        const auto draws = resampling.confirm;
+        if (!resampling.approximate || (draws != ResampleOptions::automatic_confirm && draws > 0))
+            return FitCheck::strict;
+        return FitCheck::ks;
+    }
+    bool reuse_by_target() const {
+        return reuse_draws.value_or(!shared_screen && (!crt || !nt_controls) &&
+                                    resampling.approximate &&
+                                    effective_fit_check() == FitCheck::ks);
+    }
 };
 struct PairResult {
     std::size_t response = 0;
@@ -885,11 +905,16 @@ inline SceptreSetup sceptre_setup(const Matrix &design, const Responses &respons
                 assignments.cols == guides.size(),
             "perturbation input dimensions mismatch");
     require(!o.high_moi || !o.nt_controls, "high MOI requires complement controls");
-    require(!o.reuse_draws || !o.crt || !o.nt_controls,
+    require(o.resampling.confirm == ResampleOptions::automatic_confirm ||
+                o.resampling.confirm == 0 ||
+                (o.resampling.approximate && o.effective_fit_check() == FitCheck::strict),
+            "confirm_draws needs approximation skew_normal and fit_check strict");
+    require(!o.reuse_by_target() || !o.crt || !o.nt_controls,
             "reuse_draws requires permutation resampling or CRT with complement controls");
     require(!o.shared_screen || (o.crt && !o.nt_controls),
             "shared_screen requires CRT resampling with complement controls");
-    require(!(o.reuse_draws && o.shared_screen), "use reuse_draws or shared_screen, not both");
+    require(!(o.reuse_by_target() && o.shared_screen),
+            "use reuse_draws or shared_screen, not both");
     require(!o.shared_screen || (o.shared_screen_p > 0 && o.shared_screen_p < 1),
             "shared_screen_p must be in (0, 1)");
     require(o.alpha > 0 && o.alpha < 1 && o.lower_quantile >= 0 && o.upper_quantile <= 1 &&
@@ -1101,6 +1126,18 @@ inline bool same_bits(const Vector &a, const Vector &b) {
     return a.size() == b.size() &&
            (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0);
 }
+// A repeated sweep may drop per-cell arrays only when reconstruction is exact.
+inline FitResult reusable_null(FitResult fit, const Matrix &x, const Vector &y,
+                               const FitOptions &options) {
+    auto compact = fit;
+    compact.compact();
+    const auto rebuilt = rebuild_null(compact, x, y, options);
+    const bool exact = !fit.ok() || fit.has_boundary() ||
+                       (same_bits(rebuilt.fitted, fit.fitted) &&
+                        same_bits(rebuilt.working_weights, fit.working_weights) &&
+                        same_bits(rebuilt.score_residuals, fit.score_residuals));
+    return exact ? std::move(compact) : std::move(fit);
+}
 } // namespace detail
 // Which tasks a sceptre() call creates, for splitting it into shards: each
 // task's response and target context (numbered in order of first appearance).
@@ -1187,14 +1224,7 @@ sceptre_nulls(const Matrix &design, const Responses &responses, const SparseCSC 
         if (!testable)
             return;
         auto fit = detail::sceptre_fit_null(o, x, y, options);
-        auto compact = fit;
-        compact.compact();
-        const auto rebuilt = detail::rebuild_null(compact, x, y, options);
-        const bool exact = !fit.ok() || fit.has_boundary() ||
-                           (detail::same_bits(rebuilt.fitted, fit.fitted) &&
-                            detail::same_bits(rebuilt.working_weights, fit.working_weights) &&
-                            detail::same_bits(rebuilt.score_residuals, fit.score_residuals));
-        nulls[which[k]] = exact ? std::move(compact) : std::move(fit);
+        nulls[which[k]] = detail::reusable_null(std::move(fit), x, y, options);
     });
     return nulls;
 }
@@ -1249,10 +1279,10 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     };
     std::atomic<std::size_t> sampler_cache_used{0}, draw_cache_used{0}, samplers_cached{0},
         samplers_rebuilt{0}, null_fits{0};
-    const bool reuse_draws = o.reuse_draws && o.crt && !o.nt_controls;
+    const bool reuse_draws = o.reuse_by_target() && o.crt && !o.nt_controls;
     // Permutation resampling (low MOI): the target's permutations are keyed by
     // the target, so every pair of a target scores against the same ones.
-    const bool shared_permutations = o.reuse_draws && !o.crt;
+    const bool shared_permutations = o.reuse_by_target() && !o.crt;
     const bool shared_screen = o.shared_screen && o.crt && !o.nt_controls;
     const bool batch_scoring = o.batch_scoring && o.crt && !o.nt_controls && !shared_screen &&
                                !o.resampling.sequential_screen && o.resampling.early_stop == 0;
@@ -1337,6 +1367,9 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         std::once_flag common_score_ready;
         // The response's score records (complement controls).
         std::unique_ptr<BinaryScoreWorkspace> common_binary;
+#ifdef RAPIDGLM_GPU_FITS
+        std::unique_ptr<BinaryScoreWorkspace> compact_binary;
+#endif
         // The refine start's reference, with NT controls.
         std::unique_ptr<detail::mergeable::Reference> reference;
     };
@@ -1351,6 +1384,26 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     std::size_t nt_cells = 0;
     for (auto i : cells)
         nt_cells += nt[i];
+    // CountMatrix has already validated each stored entry as a positive
+    // integer. With every cell retained, its column is the model response.
+    auto load_common = [&](ResponseContext &context, std::size_t response) {
+#ifdef RAPIDGLM_GPU_FITS
+        if constexpr (std::is_same_v<Responses, CountMatrix>) {
+            if (gpu_trial::mode == gpu_trial::Mode::crt && !o.nt_controls && cells.size() == n) {
+                context.common_y = responses.column(response);
+                context.nonzero = responses.start[response + 1] - responses.start[response];
+                return;
+            }
+        }
+#endif
+        context.full_y = responses.column(response);
+        context.common_y = subset(context.full_y, cells);
+        for (std::size_t i = 0; i < cells.size(); ++i)
+            if (context.common_y[i] != 0) {
+                ++context.nonzero;
+                context.nt_nonzero += nt[cells[i]];
+            }
+    };
     auto pair_counts = [&](const detail::SceptreTask &task, const ResponseContext &context) {
         const auto &target = membership(task);
         PairCounts c;
@@ -1377,15 +1430,76 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     auto passes_pair_qc = [&](const PairCounts &c) {
         return c.treatment >= o.min_nonzero && c.control >= o.min_nonzero;
     };
+#ifdef RAPIDGLM_GPU_FITS
+    // Pre-fit only the response nulls that survive ordinary pair QC. Keep
+    // compact coefficients and theta. Each worker reconstructs the per-cell
+    // arrays on demand using the CPU scoring formulas.
+    std::vector<FitResult> cuda_nulls;
+    const bool prefit = gpu_trial::mode == gpu_trial::Mode::crt && o.high_moi && o.crt &&
+                        !o.nt_controls && o.null_model == FitMethod::sceptre_null && !shard.nulls &&
+                        cells.size() <= 1000000 && common_design.cols <= 6 &&
+                        gpu_trial::fit_allowed(common_design, common_options);
+    auto prepare_nulls = [&](int pack_threads) {
+        cuda_nulls.resize(batches.size());
+        const auto rows = cells.size();
+        const std::size_t capacity = std::min<std::size_t>(128, 20000000 / rows);
+        const Vector offsets =
+            common_options.offset.empty() ? Vector(rows, 0) : common_options.offset;
+        Vector packed;
+        for (std::size_t base = 0; base < batches.size(); base += capacity) {
+            const auto count = std::min(capacity, batches.size() - base);
+            packed.resize(count * rows);
+            std::vector<unsigned char> live(count);
+            parallel_for(count, pack_threads, [&](std::size_t k) {
+                const auto &ids = batches[base + k];
+                ResponseContext context;
+                load_common(context, tasks[ids.front()].pair.response);
+                if constexpr (!std::is_same_v<Responses, CountMatrix>)
+                    for (double v : context.common_y)
+                        if (!std::isfinite(v) || v < 0 || v != std::floor(v))
+                            return;
+                for (auto i : ids)
+                    if (passes_pair_qc(pair_counts(tasks[i], context))) {
+                        std::copy(context.common_y.begin(), context.common_y.end(),
+                                  packed.begin() + k * rows);
+                        live[k] = 1;
+                        break;
+                    }
+            });
+            std::vector<std::size_t> selected;
+            for (std::size_t k = 0; k < count; ++k)
+                if (live[k]) {
+                    if (k != selected.size())
+                        std::copy_n(packed.begin() + k * rows, rows,
+                                    packed.begin() + selected.size() * rows);
+                    selected.push_back(base + k);
+                }
+            if (selected.empty())
+                continue;
+            packed.resize(selected.size() * rows);
+            auto results =
+                gpu_trial::fit_nulls(common_design, common_options, packed, offsets, true);
+            for (std::size_t j = 0; j < selected.size(); ++j)
+                cuda_nulls[selected[j]] = std::move(results[j]);
+        }
+    };
+    // On panels with many targets a single worker can feed the GPU while
+    // the others prepare target samplers. Keep parallel packing for many
+    // responses with relatively few targets. No extra thread pool is needed.
+    const bool overlap = prefit && batch_scoring && !reuse_draws && o.threads > 1 &&
+                         setup.target_contexts >= std::size_t(o.threads) &&
+                         setup.target_contexts >= (batches.size() + 3) / 4;
+    if (prefit && !overlap)
+        prepare_nulls(o.threads);
+#endif
+#ifdef RAPIDGLM_CUDA_TRIAL
+    // Only allocated for multiple target groups. One worker owns each
+    // response within a sweep, and sweeps are separated by a barrier.
+    std::vector<std::unique_ptr<FitResult>> tiled_nulls;
+#endif
     auto prepare_response = [&](std::size_t batch) {
         auto context = std::make_unique<ResponseContext>();
-        context->full_y = responses.column(tasks[batches[batch][0]].pair.response);
-        context->common_y = subset(context->full_y, cells);
-        for (std::size_t i = 0; i < cells.size(); ++i)
-            if (context->common_y[i] != 0) {
-                ++context->nonzero;
-                context->nt_nonzero += nt[cells[i]];
-            }
+        load_common(*context, tasks[batches[batch][0]].pair.response);
         if (refine) {
             // The reference is fitted only when one of the response's pairs
             // passes pair QC.
@@ -1409,11 +1523,28 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                 }
             if (testable) {
                 const auto *null = shared_null(tasks[batches[batch][0]].pair.response);
+#ifdef RAPIDGLM_CUDA_TRIAL
+                if (!null && !tiled_nulls.empty())
+                    null = tiled_nulls[batch].get();
+#endif
+                null_fits += !null;
+#ifdef RAPIDGLM_GPU_FITS
+                if (!null && !cuda_nulls.empty() && cuda_nulls[batch].ok())
+                    null = &cuda_nulls[batch];
+#endif
                 context->common_fit =
                     null ? detail::rebuild_null(*null, common_design, context->common_y,
                                                 common_options)
                          : fit_null(common_design, context->common_y, common_options);
-                null_fits += !null;
+#ifdef RAPIDGLM_CUDA_TRIAL
+                if (!tiled_nulls.empty() && !tiled_nulls[batch]) {
+                    // GPU fits are already compact. Save CPU retries too.
+                    tiled_nulls[batch] = std::make_unique<FitResult>(
+                        null ? *null
+                             : detail::reusable_null(context->common_fit, common_design,
+                                                     context->common_y, common_options));
+                }
+#endif
             }
         }
         return context;
@@ -1492,7 +1623,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     // A target's propensity model, fitted once from the first pair's design and
     // labels; false when the fit failed.
     auto fit_propensity = [&](TargetContext &target, const Matrix &x, const FitOptions &options,
-                              const std::function<Vector()> &labels) {
+                              const std::function<Vector()> &labels, Vector *fitted = nullptr) {
         std::call_once(target.propensity_ready, [&] {
             // Kept from an earlier shard of the run (SceptreShard::propensities).
             auto *kept = shard.propensities ? &(*shard.propensities)[target.index] : nullptr;
@@ -1506,8 +1637,10 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             po.offset.clear();
             po.weights.clear();
             po.start.clear();
-            po.retain_observations = false;
+            po.retain_observations = fitted != nullptr;
             auto propensity = fit(x, labels(), po);
+            if (fitted && !propensity.rank_deficient)
+                *fitted = std::move(propensity.fitted);
             target.propensity_status = propensity.status;
             target.propensity_coefficients = std::move(propensity.coefficients);
             if (kept) {
@@ -1519,21 +1652,26 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         return target.propensity_status == FitStatus::converged ||
                target.propensity_status == FitStatus::converged_boundary;
     };
-    // Retain only O(p) propensity parameters per target, not O(n) probabilities;
-    // reconstruct the same fitted values when a sampler is built.
+    // A new fit can pass its probabilities straight to the sampler. Rebuild
+    // them from the O(p) state only on a later shard or a cache miss.
     auto build_sampler = [&](const TargetContext &target, const Matrix &x) {
         return std::make_shared<const Sampler>(crt_sampler(
             detail::means(x, target.propensity_coefficients, Vector(x.rows, 0), Family::binomial),
             o.crt_draw));
     };
     // With complement controls the sampler is shared by the target's pairs while
-    // the cache budget allows (12 bytes per cell each); null beyond the budget.
-    auto shared_sampler = [&](TargetContext &target, const Matrix &x) {
+    // the cache budget allows; null beyond the budget.
+    auto shared_sampler = [&](TargetContext &target, const Matrix &x, Vector *fitted = nullptr) {
         std::call_once(target.sampler_ready, [&] {
-            const std::size_t bytes = crt_sampler_bytes_per_observation * x.rows;
+            const std::size_t bytes = crt_sampler_bytes(x.rows, o.crt_draw);
             if (bytes <= o.sampler_cache_bytes &&
                 sampler_cache_used.fetch_add(bytes) + bytes <= o.sampler_cache_bytes) {
-                target.sampler = build_sampler(target, x);
+                if (fitted && fitted->size() == x.rows) {
+                    target.sampler = std::make_shared<const Sampler>(
+                        crt_sampler(std::move(*fitted), o.crt_draw));
+                } else {
+                    target.sampler = build_sampler(target, x);
+                }
                 ++samplers_cached;
             } else {
                 if (bytes <= o.sampler_cache_bytes)
@@ -1648,6 +1786,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             job->sampler = std::make_shared<const Sampler>(permutation_sampler(job->g));
         }
         job->resampling = o.resampling;
+        job->resampling.fit_check = o.effective_fit_check();
         if (o.stream_keys == StreamKeys::position) {
             // Streams are keyed by the pair's place in the list, or by the
             // target's (in order of first appearance) when its draws are reused.
@@ -1682,6 +1821,29 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         job->resampling.parallel_draws = o.parallel_draws;
         detail::check_budgets(job->resampling);
         job->target = &target;
+#ifdef RAPIDGLM_GPU_FITS
+        // This branch is confined to the batched GPU path. Other pairs of
+        // this response may still need the ordinary CPU score workspace.
+        if (gpu_trial::fit_mode == gpu_trial::FitMode::compact && !cuda_nulls.empty() &&
+            batch_scoring && !reuse_draws && job->sampler->hazard &&
+            job->sampler->hazard->buckets) {
+            if (!context.compact_binary) {
+                auto state = detail::score_state(x, null);
+                auto w = std::make_unique<BinaryScoreWorkspace>(x.cols, 0);
+                w->inverse = std::move(state.inverse);
+                w->correction = std::move(state.correction);
+                w->scale = null.scale;
+                context.compact_binary = std::move(w);
+            }
+            job->binary = context.compact_binary.get();
+            job->statistic = gpu_trial::compact_statistic(x, null, *job->binary, *job->treated);
+            if (!std::isfinite(job->statistic)) {
+                r.status = "invalid_score";
+                return nullptr;
+            }
+            return job;
+        }
+#endif
         if (refined)
             ; // the refined null's own records
         else if (o.nt_controls)
@@ -1803,7 +1965,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             detail::record_effect(
                 r, fit_effect_model(*job.x, y, job.g, null, job.options, o.warm_start_effects),
                 job.options, job.x->cols);
-        } else
+        } else if (o.effect_fits == EffectFits::significant)
             effect_starts[job.task_id] = std::make_unique<FitResult>(detail::effect_start(null));
     };
     // The null draws of one pair in a single caller, in batches.
@@ -1831,18 +1993,55 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         for (std::size_t k = 0; k < first_task.size(); ++k)
             if (first_task[k] < tasks.size())
                 used.push_back(k);
-        parallel_for(used.size(), o.threads, [&](std::size_t q) {
+#ifdef RAPIDGLM_GPU_FITS
+        // The assignment fit clears response offsets, weights and starts.
+        // For complement controls its X is shared across all target contexts.
+        // Keep the native path for sharded fits and shared draw streams.
+        if (o.high_moi && !reuse_draws && !shard.tasks && !shard.propensities &&
+            gpu_trial::assignments_allowed(common_design, common_options)) {
+            const auto p = common_design.cols;
+            Vector xy(used.size() * p);
+            parallel_for(used.size(), o.threads, [&](std::size_t q) {
+                const auto &target = membership(tasks[first_task[used[q]]]);
+                std::vector<long double> sum(p);
+                for (auto i : target.positions)
+                    for (std::size_t j = 0; j < p; ++j)
+                        sum[j] += common_design(i, j);
+                std::copy(sum.begin(), sum.end(), xy.data() + q * p);
+            });
+            auto fits = gpu_trial::fit_assignments(common_design, xy);
+            for (std::size_t q = 0; q < used.size(); ++q) {
+                if (fits[q].empty())
+                    continue; // fit_propensity will retry with the ordinary CPU solver.
+                auto &target = *target_contexts[used[q]];
+                std::call_once(target.propensity_ready, [&] {
+                    target.propensity_status = FitStatus::converged;
+                    target.propensity_coefficients = std::move(fits[q]);
+                });
+            }
+        }
+#endif
+        auto prepare_target = [&](std::size_t q) {
             const auto &task = tasks[first_task[used[q]]];
             auto &target = membership(task);
-            const bool fitted = fit_propensity(target, common_design, common_options, [&] {
-                Vector g(cells.size());
-                for (std::size_t i = 0; i < cells.size(); ++i)
-                    g[i] = target.treatment[cells[i]];
-                return g;
-            });
+            Vector *fresh = nullptr;
+#ifdef RAPIDGLM_CUDA_TRIAL
+            Vector probabilities;
+            if (gpu_trial::mode == gpu_trial::Mode::crt && !reuse_draws)
+                fresh = &probabilities;
+#endif
+            const bool fitted = fit_propensity(
+                target, common_design, common_options,
+                [&] {
+                    Vector g(cells.size());
+                    for (std::size_t i = 0; i < cells.size(); ++i)
+                        g[i] = target.treatment[cells[i]];
+                    return g;
+                },
+                fresh);
             if (!fitted)
                 return;
-            const auto sampler = shared_sampler(target, common_design);
+            const auto sampler = shared_sampler(target, common_design, fresh);
             if (!reuse_draws || !sampler)
                 return;
             // The target's stream, as prepare_pair keys it with reuse_draws.
@@ -1852,7 +2051,45 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                     ? Stream{o.resampling.seed, task.target_context}
                     : keyed_stream(o.resampling.seed, domain + 2, 0, task.target_key);
             stage_draws(target, stream, o.resampling.budgets, 0, *sampler, cells.size(), true);
-        });
+        };
+#ifdef RAPIDGLM_GPU_FITS
+        if (overlap) {
+            parallel_for(used.size() + 1, o.threads, [&](std::size_t q) {
+                if (q == 0)
+                    prepare_nulls(1);
+                else
+                    prepare_target(q - 1);
+            });
+        } else
+#endif
+            parallel_for(used.size(), o.threads, prepare_target);
+#ifdef RAPIDGLM_CUDA_TRIAL
+        // A response may have few pairs while its targets recur in many other
+        // responses. Rank the shared samplers by expected use across this run.
+        gpu_trial::CrtCachePlan cache_plan;
+        std::shared_ptr<const gpu_trial::CrtCache> crt_cache;
+        if ((gpu_trial::crt_mode == gpu_trial::CrtMode::fused ||
+             gpu_trial::crt_mode == gpu_trial::CrtMode::packed) &&
+            !reuse_draws && common_design.cols <= 6 && cells.size() <= 1000000) {
+            std::vector<std::size_t> uses(setup.target_contexts);
+            for (const auto &batch : batches)
+                for (auto i : batch)
+                    ++uses[tasks[i].target_context];
+            auto order = used;
+            std::stable_sort(order.begin(), order.end(),
+                             [&](auto a, auto b) { return uses[a] > uses[b]; });
+            std::vector<std::pair<std::size_t, const detail::HazardLine *>> ranked;
+            for (auto k : order) {
+                const auto &sampler = target_contexts[k]->sampler;
+                if (uses[k] > 1 && sampler && sampler->hazard && sampler->hazard->buckets)
+                    ranked.emplace_back(k, sampler->hazard.get());
+            }
+            cache_plan = gpu_trial::plan_crt_cache(setup.target_contexts, ranked);
+            if (cache_plan.groups.size() > 1)
+                tiled_nulls.resize(batches.size());
+            crt_cache = gpu_trial::prepare_crt_cache(cache_plan.groups.front());
+        }
+#endif
         // The stored first-stage draws in cell-major form, by groups of about
         // 2,048 draws of consecutive targets, within the draw budget.
         std::vector<detail::TransposedDraws> draw_groups;
@@ -2050,22 +2287,71 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             }
         };
         std::atomic<std::size_t> released{0};
-        parallel_for(batches.size(), o.threads, [&](std::size_t b) {
+        auto score_batch = [&](std::size_t b, std::size_t first, std::size_t last) {
             auto context = prepare_response(b);
             std::vector<std::unique_ptr<PairJob>> jobs;
             std::size_t pending = 0;
-            for (auto task_id : batches[b]) {
+#ifdef RAPIDGLM_CUDA_TRIAL
+            const BinaryScoreWorkspace *resident = nullptr;
+            std::vector<std::unique_ptr<PairJob>> gpu_jobs;
+            std::vector<gpu_trial::CrtJob> requests;
+            const auto flush_gpu = [&] {
+                if (requests.empty())
+                    return;
+                auto results = gpu_trial::crt(*resident, requests, crt_cache.get());
+                for (std::size_t i = 0; i < requests.size(); ++i)
+                    finish_pair(*gpu_jobs[i], results[i]);
+                gpu_jobs.clear();
+                requests.clear();
+            };
+#endif
+            for (std::size_t pos = first; pos < last; ++pos) {
+                const auto task_id = batches[b][pos];
                 auto job = prepare_pair(task_id, *context);
                 if (!job)
                     continue;
                 const auto &r = job->resampling;
+#ifdef RAPIDGLM_CUDA_TRIAL
+                if (gpu_trial::mode == gpu_trial::Mode::crt && !reuse_draws &&
+                    job->sampler->hazard && job->sampler->hazard->buckets &&
+                    job->binary->stride <= 8 && cells.size() <= 1000000) {
+                    const auto &w = *job->binary;
+                    if (resident != &w) {
+                        flush_gpu();
+#ifdef RAPIDGLM_GPU_FITS
+                        if (context->compact_binary.get() == &w)
+                            gpu_trial::compact_response(common_design, context->common_fit);
+                        else
+#endif
+                            gpu_trial::response(w.cells.data(), w.observations(), w.stride);
+                        resident = &w;
+                    }
+                    requests.push_back({job->sampler->hazard, &r, job->statistic,
+                                        tasks[task_id].pair.kind == PairKind::discovery});
+#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
+                    requests.back().pair_index = task_id;
+#endif
+                    gpu_jobs.push_back(std::move(job));
+                    const auto draws = std::max(r.budgets.back(), r.confirmation_draws());
+                    // Count-only tiles need no per-pair score vector on the host.
+                    const bool counts = gpu_trial::crt_tuning.counts && !r.approximate &&
+                                        gpu_trial::crt_mode != gpu_trial::CrtMode::original &&
+                                        gpu_trial::crt_mode != gpu_trial::CrtMode::sums;
+                    if (requests.size() >= gpu_trial::crt_tuning.targets ||
+                        (!counts && draws > limit / sizeof(double) / requests.size()))
+                        flush_gpu();
+                    continue;
+                }
+                require(!gpu_trial::crt_tuning.gasperini_tier2,
+                        "gasperini_tier2 requires GPU-eligible sparse CRT pairs");
+#endif
                 const auto draws = std::max(r.budgets.back(), r.confirmation_draws());
                 const auto bytes =
                     sizeof(PairJob) + sizeof(detail::NullStages) +
                     (draws + job->options.offset.size() + job->options.weights.size() +
                      job->g.size()) *
                         sizeof(double) +
-                    (job->target->sampler ? 0 : cells.size() * crt_sampler_bytes_per_observation);
+                    (job->target->sampler ? 0 : crt_sampler_bytes(cells.size(), o.crt_draw));
                 if (!jobs.empty() && (pending >= limit || bytes > limit - pending)) {
                     score_jobs(jobs);
                     jobs.clear();
@@ -2074,6 +2360,9 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                 pending += bytes;
                 jobs.push_back(std::move(job));
             }
+#ifdef RAPIDGLM_CUDA_TRIAL
+            flush_gpu();
+#endif
             if (!jobs.empty())
                 score_jobs(jobs);
             // Return freed pages periodically (glibc retains them in thread arenas).
@@ -2085,7 +2374,40 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
 #else
             (void)released;
 #endif
-        });
+        };
+#ifdef RAPIDGLM_CUDA_TRIAL
+        if (cache_plan.groups.size() > 1) {
+            // Only scheduling changes. The original task IDs key the streams,
+            // raw output and effect fits. Adjustment still sees every pair.
+            const auto pass_of = [&](std::size_t id) {
+                return cache_plan.pass_by_target[tasks[id].target_context];
+            };
+            std::vector<std::size_t> next(batches.size());
+            for (std::size_t pass = 0; pass < cache_plan.groups.size(); ++pass) {
+                if (pass) {
+                    // Free first so a transition never needs two resident groups.
+                    crt_cache.reset();
+                    crt_cache = gpu_trial::prepare_crt_cache(cache_plan.groups[pass]);
+                }
+                parallel_for(batches.size(), o.threads, [&](std::size_t b) {
+                    auto &ids = batches[b];
+                    if (!pass) {
+                        const auto less = [&](auto i, auto j) { return pass_of(i) < pass_of(j); };
+                        if (!std::is_sorted(ids.begin(), ids.end(), less))
+                            std::stable_sort(ids.begin(), ids.end(), less);
+                    }
+                    auto &end = next[b];
+                    const auto first = end;
+                    while (end < ids.size() && pass_of(ids[end]) == pass)
+                        ++end;
+                    if (end > first)
+                        score_batch(b, first, end);
+                });
+            }
+        } else
+#endif
+            parallel_for(batches.size(), o.threads,
+                         [&](std::size_t b) { score_batch(b, 0, batches[b].size()); });
     }
     bool pipelined = false;
 #if defined(_OPENMP) && _OPENMP >= 201511
@@ -2202,6 +2524,9 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         for (std::size_t k = 0; k < result.tests.size(); ++k)
             if (result.tests[k].status == "ok" && result.tests[k].adjusted_p <= o.alpha)
                 selected.push_back(k);
+#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
+#include "adaptive_projection/effects.inc"
+#endif
         parallel_for(selected.size(), o.threads, [&](auto s) {
             auto &r = result.tests[selected[s]];
             const auto task_id = row_task[selected[s]];

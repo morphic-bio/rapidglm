@@ -167,7 +167,7 @@ the perturbation workflow below is one configuration of it.
 | `calibration` | `permutation` (default), `asymptotic` or `crt` |
 | `null_model` | `direct` (default): the configured GLM. `sceptre`: Poisson coefficients with a conditional NB theta (NB ML only; resampling only) |
 | `strata` | Optional vector file of nonnegative integer strata; permutation shuffles within them |
-| `budgets`, `approximation`, `fit_check`, `side`, `seed` | As for `sceptre`: staged draw budgets (default 499, 4999, 19999), the skew-normal tail (`skew_normal` or `no_approximation`), `both`/`left`/`right`, and the RNG seed |
+| `budgets`, `approximation`, `fit_check`, `side`, `seed` | The scan uses the strict fit check by default. It accepts staged draw budgets (default 499, 4999, 19999), the skew-normal tail (`skew_normal` or `no_approximation`), `both`/`left`/`right`, and the RNG seed |
 | `screen` | Empirical screen of the first budget (default 0, off; see `sceptre`) |
 | `effect_fits` | `significant` (default), `all` or `none`: full fits with the predictor added |
 | `alpha`, `adjustment` | Rejection level for significant effect fits and discovery counts (default 0.1); `BH` (default) or `bonferroni` within each `family` |
@@ -323,15 +323,12 @@ dispersion is divided by for the fits), `df_prior` and `discoveries_fdr_0_1`.
 - `response_ids` (from 1.3.0, optional): a text file with one ID per response
   (gene or peak names, say), which identifies each response in the stream keys.
 
-**Stream keys** (`stream_keys`, from 1.3.0). With `identity`, the default, a
-pair's draws depend only on `seed`, its response and its target: its row is the
-same wherever it is listed, whatever else is listed, and however the run is
-split into tiles or separate runs. The response is identified by its ID in
-`response_ids`, or by its index when that file is not given; the index
-identifies it only while the matrix keeps its rows. `position` keys the draws by
-the pair's place in the list, as releases before 1.3.0 did, and reproduces
-their tables; a pair's p-value then changes with the order and content of the
-list (METHODS.md, Resampling).
+**Stream keys** (`stream_keys`). With `identity`, the default, shared draws
+depend on the seed and target (guide for a per-guide test). Independent
+draws also depend on the response ID in `response_ids`, or the response
+index when that file is absent. Reordering pairs or dividing them into
+tiles preserves identity streams. With `position`, a target or pair's
+position in the list determines the stream.
 
 **Adjustment family** (`adjustment_family`, from 1.3.0). Adjusted p-values are computed
 within each kind of pair. With `tested`, the default, the family is the pairs
@@ -344,6 +341,22 @@ pairs follow the family. The run record stores the keys, the family, and the
 pairs listed, passing pair QC and in each family (METHODS.md, Tests and
 effects).
 
+**CPU defaults.** The skew-normal check uses `fit_check: "ks"` with shared
+draws by target and no confirmation. This approximates SCEPTRE's staging.
+The acceptance decisions and random streams can differ from SCEPTRE's.
+Selecting `fit_check: "strict"` restores independent pairs and the previous
+confirmation budget. A positive `confirm_draws` also selects strict checking
+if the check is omitted. Explicit KS with positive confirmation is invalid.
+For empirical p-values use `approximation: "no_approximation"`.
+
+**GPU CRT defaults.** With `RAPIDGLM_GPU=crt`, the CLI uses
+independent draws, no fitted tail and no skew-normal confirmation. It screens
+at 499 draws and continues pairs at or below 0.02 to 4,999,999 total draws.
+Explicit budgets replace both depths. Use `approximation: "skew_normal"` to
+request the prior strict GPU mode, or name a fit check explicitly.
+The record's `approximation` field determines whether `fit_check` is used.
+The [GPU guide](GPU_CRT.md) describes the additional Gasperini Tier 2 stops.
+
 Parameters: `moi` (`low`/`high`), `control_group` (`nt_cells`/`complement`),
 `resampling_mechanism` (`permutations`/`crt`), `integration`
 (`union`/`singleton`/`bonferroni`), `side` (`left`/`right`/`both`),
@@ -351,11 +364,10 @@ Parameters: `moi` (`low`/`high`), `control_group` (`nt_cells`/`complement`),
 `budgets` (default [499,4999,19999]), `screen` (default 0.02: the first budget's
 empirical p-value is final unless at most 0.02, as in SCEPTRE; 0 fits the skew
 normal from the first budget), `adjustment` (`BH`/`bonferroni`), `alpha`
-(default 0.1). Empirical mode always draws the final budget. Approximate mode
+(default 0.1). After screening, empirical mode normally draws the final budget. Approximate mode
 tries a moment-fitted skew normal at each budget after the screen, then falls
-back to empirical. `fit_check` (`strict`/`ks`, default `strict`) says when the
-fit is accepted. `ks` accepts on the fit's overall discrepancy alone, as
-releases before 1.0.0 did and as SCEPTRE's outputs are reproduced with. That
+back to empirical. `fit_check` governs acceptance of the fitted curve.
+The KS check uses the overall discrepancy alone. That
 test says little about the far tail, where the p-value is read: on the
 Gasperini panel it accepted fits whose p-values were 8 to several thousand
 times below the tail counted over millions of draws, all for pairs with
@@ -390,7 +402,7 @@ stream, so their p-values differ within Monte Carlo error, as between two
 seeds. `hazard`, the default, draws with one random gap per treated cell and no
 rejection, the gaps coming from an AES-based generator (METHODS.md,
 Resampling). On 20 targets × 7,418 genes of the Gasperini panel at 16 threads,
-a run by default takes 370 s with `hazard` and 484 to 491 s with `thinned`
+a run with the previous defaults took 370 s with `hazard` and 484 to 491 s with `thinned`
 (1.31 times as fast). With `reuse_draws` and `confirm_draws: 0` both take 179
 to 193 s: each target's draws are then generated once, and scoring them takes
 nearly all the time. `hazard` needs the processor's AES instructions (x86 since
@@ -436,7 +448,7 @@ overhead and per-worker scratch space. The records are
 bit for bit those of scoring the pairs one by one in the pair pipeline
 (`false`), at any thread count. On 100 targets × 7,418 genes of the Gasperini
 screen at 8 threads it took 1.92 times less wall time with `reuse_draws` and
-`confirm_draws: 0` and 1.22 times less by default
+`confirm_draws: 0` and 1.22 times less with the previous defaults
 ([BATCH_SCORING.json](../validation/BATCH_SCORING.json)). With
 `shared_screen`, `sequential_screen` or `early_stop_p` the pair pipeline is
 used whatever the setting, and `parallel_draws` and `parallel_pairs` apply to
@@ -445,31 +457,20 @@ model and sampler are prepared before the responses, including targets all of
 whose pairs fail pair QC. The run record states `batch_scoring`; tiles of one
 run may be computed with either setting.
 
-`reuse_draws` (default false; CRT with complement controls, i.e. `moi: high`, or
-permutations, i.e. `moi: low` with `resampling_mechanism: permutations`)
-draws each target's resamples once and scores every gene against them: the
-random stream of a test is keyed by its target instead of by the pair. Draw
-generation then happens once per target rather than once per pair, which on
-the Gasperini panel makes the workflow about five times faster again. P-values
-differ from the default's (they come from different resamples), and the
-p-values of tests that share a target are computed from the same resamples, so
-their errors are correlated across genes; each test's calibration is
-unchanged. With permutations, nothing is stored: each pair draws the target's
-permutations again from the target's stream, so the pairs of a target score
-against the same permutations at any number of threads. Use it for routine discovery; statistics to be reported need the
-default's independent draws.
+`reuse_draws` shares all stages by target. With complement-control CRT,
+RapidGLM draws each target's labels once for the genes scored together.
+With permutations each pair regenerates the same permutations from the
+target stream. This correlates Monte Carlo errors across genes. CRT with
+non-targeting controls requires independent draws. For independent draws
+in the CLI set `reuse_draws: false`. The C++ equivalent is
+`options.reuse_draws = false`. Use `options.reuse_by_target()` to read the
+effective setting. Explicit values take precedence over the tail policy.
 
-`shared_screen` (default false; same requirement) shares only the first-stage
-screen. Each pair is first screened with its target's shared first-stage draws
-(one stream per target). A pair whose shared empirical p-value is above
-`shared_screen_p` (default 0.05) ends there with that p-value. Every other pair
-is then tested from its own draws exactly as in the default, so its p-value is
-the default's: every p-value below `shared_screen_p`, and so in practice every
-discovery, is unchanged (adjusted p-values are computed over all pairs). A pair that the default would have continued past its first stage
-can end at the shared screen; a threshold above the default's screen (0.02)
-keeps that rare, and pairs with small p-values pass it with near certainty.
-Only p-values above `shared_screen_p` from the first stage come from shared
-draws. Use one of `reuse_draws` and `shared_screen`.
+`shared_screen` (default false, CRT with complement controls only) shares
+just the first-stage screen. Pairs above `shared_screen_p` (default 0.05)
+finish there. The rest restart at draw zero from their independent streams.
+A pair that would have continued on its independent stream can stop early.
+Explicitly enabling both sharing modes is an error.
 
 `sequential_screen` (default false; any MOI) ends each screen (the empirical
 `screen`, and the shared screen) as soon as its outcome is certain: once so many

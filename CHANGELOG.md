@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Add an optional CUDA backend for high-MOI SCEPTRE, Gaussian and NB
+  cis-QTL permutations, DESeq2-style dispersion estimation and edgeR-style
+  TMM normalization. Enable `RAPIDGLM_CUDA_C_API` for the CLI and shared C
+  library. Python and R can select the device per call. The default build
+  and static library remain CPU-only.
+- Add automatic target grouping for smaller GPUs and a separate
+  [adaptive Gasperini benchmark](benchmarks/gpu_newton/adaptive_projection/README.md).
+- CPU SCEPTRE now uses a KS check, shared draws by target where supported
+  and no extra confirmation. Set `fit_check="strict"` for the previous
+  behavior. GPU SCEPTRE uses independent empirical counts by default in
+  the CLI, Python and R. See the [C options](docs/C_API.md#sceptre-device-selection-c-api-version-7)
+  for explicit device and tail selection.
+
 - Compute extreme fitted skew-normal p-values by direct integration when
   subtraction loses precision. Scale before rounding two-sided probabilities
   near the limits of double precision. Recompute raw and adjusted p-values

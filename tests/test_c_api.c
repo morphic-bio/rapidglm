@@ -72,6 +72,22 @@ int main(void) {
     counts.values = values;
     CHECK(rapidglm_c_api_version() == RAPIDGLM_C_API_VERSION);
     CHECK(strlen(rapidglm_version()) > 0);
+    {
+        rapidglm_sceptre_options sc;
+        rapidglm_sceptre_options_init(&sc, 1);
+        sc.approximate = RAPIDGLM_APPROXIMATE_AUTO;
+        const int available = rapidglm_cuda_available();
+        CHECK(available == 0 || available == 1);
+        CHECK(rapidglm_sceptre_ex(&x, &counts, &counts, 0, NULL, NULL, NULL, 0, NULL, NULL, NULL,
+                                  &sc, 99, 0, &t) == RAPIDGLM_ERROR_INVALID);
+        CHECK(strstr(rapidglm_last_error(), "unknown device") != NULL && !t);
+        if (!available) {
+            CHECK(rapidglm_sceptre_grid_ex(&x, &counts, &counts, 0, NULL, NULL, NULL, 0, NULL,
+                                           0, NULL, 0, NULL, 0, NULL, NULL, NULL, &sc,
+                                           RAPIDGLM_DEVICE_CUDA, 0, &t, NULL) == RAPIDGLM_ERROR_INVALID);
+            CHECK(strstr(rapidglm_last_error(), "CUDA") != NULL && !t);
+        }
+    }
 
     rapidglm_fit_options_init(&fit);
     CHECK(rapidglm_fit_batch(&x, &counts, &fit, 2, &t) == RAPIDGLM_OK);
@@ -96,6 +112,9 @@ int main(void) {
     CHECK(rapidglm_table_scalar(t, "prior_variance") >= 0.25);
     CHECK(isnan(rapidglm_table_scalar(t, "no_such_value")));
     rapidglm_table_free(t);
+    CHECK(rapidglm_bulk_de_ex(&x, &counts, &bulk, RAPIDGLM_DEVICE_CPU, &t) == RAPIDGLM_OK);
+    CHECK(rapidglm_table_scalar(t, "device_used") == RAPIDGLM_DEVICE_CPU);
+    rapidglm_table_free(t);
 
     /* New 1.4 entry points are callable by a C99 client, including failure. */
     {
@@ -104,6 +123,9 @@ int main(void) {
         CHECK(rapidglm_edger_ql(&x, &counts, &ql, &t) == RAPIDGLM_OK);
         CHECK(rapidglm_table_numeric(t, "F") != NULL);
         CHECK(isfinite(rapidglm_table_scalar(t, "dispersion")));
+        rapidglm_table_free(t);
+        CHECK(rapidglm_edger_ql_ex(&x, &counts, &ql, RAPIDGLM_DEVICE_CPU, &t) == RAPIDGLM_OK);
+        CHECK(rapidglm_table_scalar(t, "device_used") == RAPIDGLM_DEVICE_CPU);
         rapidglm_table_free(t);
         values[0] += 0.5;
         t = NULL;
@@ -210,6 +232,10 @@ int main(void) {
               strlen(rapidglm_table_text(nominal, "variant", 0)) > 0);
         rapidglm_table_free(cis);
         rapidglm_table_free(nominal);
+        CHECK(rapidglm_qtl_ex(&phenotypes, &genotypes, NULL, NULL, &qtl, RAPIDGLM_DEVICE_CPU,
+                              &cis, NULL) == RAPIDGLM_OK);
+        CHECK(rapidglm_table_scalar(cis, "device_used") == RAPIDGLM_DEVICE_CPU);
+        rapidglm_table_free(cis);
         cis = NULL;
         calls[5] = 3; /* not a call */
         CHECK(rapidglm_qtl(&phenotypes, &genotypes, NULL, NULL, &qtl, &cis, NULL) ==

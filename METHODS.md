@@ -654,23 +654,17 @@ of the cross products and the propensity fits. Both are computed as before, so
 the records are unchanged, also in a run that is stopped and resumed (the
 resumed process computes them again). The separate development measurements and alternatives are retained in [BATCH_SCORING_DEV2.json](validation/BATCH_SCORING_DEV2.json).
 
-Optionally (`reuse_draws`, high MOI only), the CRT draws of a target are shared
-by all its tests: the random streams are keyed by the target instead of the
-pair, and each stage's draws are stored once per target (within
-`draw_cache_mb`) and scored against every gene. Each test is still a CRT with
-the same law and staging; only the resamples are common to the target's genes,
-so their errors are correlated. It is meant for routine discovery; reported
-statistics use the default's independent draws.
+The CPU SCEPTRE workflow defaults to sharing CRT draws with complement
+controls or permutations by target (`reuse_draws`). Its KS check applies
+to the whole fitted distribution. There is no confirmation stage. Shared
+draws induce correlated Monte Carlo errors across responses for a given
+target. Strict checking and entirely empirical tails use independent
+streams by default. A caller can override draw sharing where supported.
 
-Optionally (`shared_screen`, high MOI only), only the first-stage screen is
-shared. Each test is first screened with its target's first-stage draws, from
-a stream keyed by the target and apart from the pairs' own; a test whose
-empirical p-value there exceeds `shared_screen_p` ends with it. Every other test is then staged as in the default from its own stream,
-starting again at draw 0, so its result is the default's. The shared screen can
-end a test that the default would have continued; with `shared_screen_p` above
-the default screen this is rare, and a test whose p-value is small passes with
-near certainty. The engine exposes this as `ResampleOptions::prescreen` and
-`prescreen_test_id`, for any tests that share a sampler.
+An optional `shared_screen` shares only the first-stage screen. A pair
+above `shared_screen_p` keeps that empirical p-value. Other pairs start
+over with independent draws. The engine exposes this option through
+`ResampleOptions::prescreen` and `prescreen_test_id`.
 
 Optionally (`sequential_screen`), a screen ends as soon as its outcome is
 certain. With B draws in the first budget and threshold s, let h be the smallest
@@ -724,8 +718,8 @@ reductions within a test have a fixed order.
 
 **Stream keys of the perturbation workflow** (`stream_keys`). A stream is a
 64-bit seed and a 32-bit test ID; draw k of a test uses the stream's draw k.
-- `identity`, the default from 1.3.0: a pair's stream depends only on the
-  run's seed, the response and the target. Its record is therefore the same
+- `identity`, the default from 1.3.0: shared streams use the seed and target.
+  Independent pair streams also include the response. Its record is therefore the same
   wherever the pair is listed, whatever else is listed, and however the run is
   divided among threads, tiles, shards or calls.
   - *Keys.* The response's key is the 64-bit FNV-1a hash of its ID
@@ -783,8 +777,8 @@ the numerical evaluation of a fitted curve. The fit still requires the
 checks below.
 
 That discrepancy is taken over the whole distribution and says little about
-the far tail, where the p-value is read. With `fit_check=strict` (the default
-since 1.0.0; `ks` restores the acceptance above alone) a fit must also be sound
+the far tail, where the p-value is read. With `fit_check=strict` (still the
+default for `scan`) a fit must also be sound
 in the tail on the statistic's side, the smaller fitted tail for a two-sided
 test. Each comparison is made at the 1% level:
 - the draws at least as extreme as the statistic are not more than a Poisson

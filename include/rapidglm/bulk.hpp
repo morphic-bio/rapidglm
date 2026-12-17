@@ -1,5 +1,9 @@
 #pragma once
 #include "hypothesis.hpp"
+#ifdef RAPIDGLM_DE_TRIAL
+#include "de_trial.hpp"
+#include <atomic>
+#endif
 #include "shrinkage.hpp"
 #include "sparse.hpp"
 #include "workflows.hpp"
@@ -23,6 +27,9 @@ enum class DispersionTrend { parametric, local, mean };
 // lfcShrink(type = "normal") computes it for a user-supplied (standard) model matrix.
 enum class LfcShrinkage { none, normal };
 struct BulkOptions {
+#ifdef RAPIDGLM_DE_TRIAL
+    gpu_newton::DeStats *gpu_stats = nullptr;
+#endif
     std::size_t coefficient = 0; // tested design column
     // Tested hypothesis; when empty, the coefficient above. Wald tests take one row
     // (a coefficient or contrast); LR tests take any, against the reduced design.
@@ -1122,6 +1129,30 @@ inline BulkResult bulk_de(const Matrix &design, const SparseCSC &counts,
             mu[i] = sf[i] * std::max(fitted[i], 0.0);
         return mu;
     };
+#ifdef RAPIDGLM_DE_TRIAL
+    const bool batch = gpu_newton::enabled(o.gpu_stats);
+    Vector packed, seed, estimates;
+    std::unique_ptr<gpu_newton::DispersionBatch> device;
+    if (batch) {
+        require(
+            m <= 1024 && p <= 12 && p > 0 && genes && genes <= 100000000 / m &&
+                std::all_of(design.values.begin(), design.values.end(),
+                            [](double x) { return x == 0 || x == 1; }),
+            "CUDA dispersion trial needs a binary design, n <= 1024, p <= 12 and <= 100M entries");
+        packed.resize(genes * m);
+        seed.resize(genes);
+        estimates.resize(genes);
+    }
+#endif
+    const auto estimate_gene = [&](const Vector &y, BulkGene &g, const Vector &mu, double rough) {
+        const Vector a(m, 1);
+        const detail::CountTerms terms(y, a);
+        const auto *nonzero = &design_summary->nonzero;
+        const bool cr = detail::cox_reid(design, mu, a, 1 / rough, false, nullptr, nonzero).ok;
+        const double theta = detail::estimate_theta(y, mu, a, 1 / rough, dispersion_options, terms,
+                                                    cr ? &design : nullptr, nullptr, nonzero);
+        g.dispersion_gene = std::clamp(1 / theta, min_disp, max_disp);
+    };
     // Gene-wise dispersion: the Cox-Reid adjusted profile likelihood maximized at
     // the initial means (written to `mu`), starting from the rough moment estimate.
     const auto gene_dispersion = [&](const Vector &y, BulkGene &g, Vector &mu, Vector &start) {
@@ -1159,13 +1190,13 @@ inline BulkResult bulk_de(const Matrix &design, const SparseCSC &counts,
             g.dispersion_gene = min_disp;
             return;
         }
-        const Vector a(m, 1);
-        const detail::CountTerms terms(y, a);
-        const auto *nonzero = &design_summary->nonzero;
-        const bool cr = detail::cox_reid(design, mu, a, 1 / rough, false, nullptr, nonzero).ok;
-        const double theta = detail::estimate_theta(y, mu, a, 1 / rough, dispersion_options, terms,
-                                                    cr ? &design : nullptr, nullptr, nonzero);
-        g.dispersion_gene = std::clamp(1 / theta, min_disp, max_disp);
+#ifdef RAPIDGLM_DE_TRIAL
+        if (batch && !g.replaced) {
+            g.dispersion_gene = rough;
+            return;
+        }
+#endif
+        estimate_gene(y, g, mu, rough);
     };
     parallel_for(genes, o.threads, [&](auto j) {
         auto &g = out.genes[j];
@@ -1180,8 +1211,47 @@ inline BulkResult bulk_de(const Matrix &design, const SparseCSC &counts,
             return;
         }
         gene_dispersion(y, g, mu0[j], start0[j]);
+#ifdef RAPIDGLM_DE_TRIAL
+        if (batch) {
+            std::copy(y.begin(), y.end(), packed.begin() + j * m);
+            if (!o.keep_minimum_start || g.dispersion_gene > min_disp)
+                seed[j] = g.dispersion_gene;
+        }
+#endif
         usable[j] = 1;
     });
+#ifdef RAPIDGLM_DE_TRIAL
+    if (batch) {
+        gpu_newton::Timer timer;
+        device = std::make_unique<gpu_newton::DispersionBatch>(m, p, genes, design.values.data());
+        Vector means(genes * m);
+        parallel_for(genes, o.threads, [&](auto j) {
+            if (usable[j])
+                std::copy(mu0[j].begin(), mu0[j].end(), means.begin() + m * j);
+        });
+        device->upload(packed.data(), means.data());
+        Vector().swap(packed);
+        device->run(seed.data(), 0, 1 / max_disp, 1 / min_disp, estimates.data());
+        std::atomic<std::size_t> retries{0};
+        parallel_for(genes, o.threads, [&](auto j) {
+            if (!seed[j])
+                return;
+            if (std::isfinite(estimates[j]))
+                out.genes[j].dispersion_gene = std::clamp(estimates[j], min_disp, max_disp);
+            else {
+                ++retries;
+                estimate_gene(counts.column(j), out.genes[j], mu0[j], seed[j]);
+            }
+        });
+        if (o.gpu_stats) {
+            o.gpu_stats->gene_searches =
+                std::count_if(seed.begin(), seed.end(), [](double v) { return v != 0; });
+            o.gpu_stats->gene_retries = retries.load();
+        } else
+            std::fprintf(stderr, "gene retries %zu/%zu\n", retries.load(), genes);
+        timer.mark("gene_cuda");
+    }
+#endif
     // Dispersion trend over genes whose estimate is at least 10 min_disp.
     std::vector<std::size_t> fitted_genes;
     for (std::size_t j = 0; j < genes; ++j)
@@ -1294,19 +1364,48 @@ inline BulkResult bulk_de(const Matrix &design, const SparseCSC &counts,
     const auto tested_summary = prepare_design(tested.x);
     const auto reduced_summary =
         reduced.cols > 0 ? prepare_design(reduced) : std::shared_ptr<const detail::DesignSummary>();
+#ifdef RAPIDGLM_DE_TRIAL
+    if (batch) {
+        gpu_newton::Timer timer;
+        for (std::size_t j = 0; j < genes; ++j)
+            seed[j] = usable[j] ? out.genes[j].dispersion_trend : 0;
+        device->run(seed.data(), out.prior_variance, 1 / max_disp, 1 / min_disp, estimates.data());
+        device.reset();
+        std::size_t retries = 0;
+        for (std::size_t j = 0; j < genes; ++j)
+            if (usable[j]) {
+                if (std::isfinite(estimates[j]))
+                    out.genes[j].dispersion_map = std::clamp(estimates[j], min_disp, max_disp);
+                else
+                    ++retries;
+            }
+        if (o.gpu_stats) {
+            o.gpu_stats->map_searches =
+                std::count_if(seed.begin(), seed.end(), [](double v) { return v != 0; });
+            o.gpu_stats->map_retries = retries;
+        } else
+            std::fprintf(stderr, "map retries %zu/%zu\n", retries, genes);
+        timer.mark("map_cuda");
+    }
+#endif
     const auto finish = [&](std::size_t j, const Vector &y, const Vector &mu, const Vector &start) {
         auto &g = out.genes[j];
-        const Vector a(m, 1);
-        const detail::CountTerms terms(y, a);
-        auto prior = base_prior;
-        prior.center = -std::log(g.dispersion_trend);
-        const auto *nonzero = &design_summary->nonzero;
-        const bool cr =
-            detail::cox_reid(design, mu, a, 1 / g.dispersion_gene, false, nullptr, nonzero).ok;
-        const double theta =
-            detail::estimate_theta(y, mu, a, 1 / g.dispersion_trend, dispersion_options, terms,
-                                   cr ? &design : nullptr, &prior, nonzero);
-        g.dispersion_map = std::clamp(1 / theta, min_disp, max_disp);
+#ifdef RAPIDGLM_DE_TRIAL
+        if (!batch || g.replaced || !std::isfinite(g.dispersion_map))
+#endif
+        {
+            const Vector a(m, 1);
+            const detail::CountTerms terms(y, a);
+            auto prior = base_prior;
+            prior.center = -std::log(g.dispersion_trend);
+            const auto *nonzero = &design_summary->nonzero;
+            const bool cr =
+                detail::cox_reid(design, mu, a, 1 / g.dispersion_gene, false, nullptr, nonzero).ok;
+            const double theta =
+                detail::estimate_theta(y, mu, a, 1 / g.dispersion_trend, dispersion_options, terms,
+                                       cr ? &design : nullptr, &prior, nonzero);
+            g.dispersion_map = std::clamp(1 / theta, min_disp, max_disp);
+        }
         g.dispersion_outlier =
             std::log(g.dispersion_gene) > std::log(g.dispersion_trend) + o.outlier_sd * s_lr;
         g.dispersion = g.dispersion_outlier ? g.dispersion_gene : g.dispersion_map;

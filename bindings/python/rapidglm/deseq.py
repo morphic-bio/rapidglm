@@ -157,7 +157,8 @@ def design_matrix(formula, metadata):
 
 class DeseqDataSet:
     """Counts (samples x genes), sample metadata and a design, fitted by the
-    DESeq2 procedure. Arguments follow PyDESeq2's DeseqDataSet."""
+    DESeq2 procedure. Arguments follow PyDESeq2's DeseqDataSet.
+    RapidGLM adds device="cpu", "cuda" or "auto" for dispersion estimation."""
 
     def __init__(
         self,
@@ -179,6 +180,7 @@ class DeseqDataSet:
         quiet=False,
         low_memory=False,
         legacy_cooks=True,
+        device="cpu",
     ):
         if adata is not None:
             if counts is not None or metadata is not None:
@@ -235,6 +237,7 @@ class DeseqDataSet:
         self.min_replicates = min_replicates
         self.n_processes = n_cpus or 1
         self.legacy_cooks = legacy_cooks
+        self.device = device
         self.quiet = quiet
         self._fits = {}
 
@@ -255,6 +258,7 @@ class DeseqDataSet:
             min_replicates_for_replace=self.min_replicates if self.refit_cooks else 0,
             threads=self.n_processes,
             legacy_cooks=self.legacy_cooks,
+            device=self.device,
         )
 
     def _run(self, contrast=None, coefficient=None, alpha=0.05, cooks_filter=True,
@@ -271,6 +275,7 @@ class DeseqDataSet:
         if contrast is None and coefficient is None:
             coefficient = x.shape[1] - 1
         key = (
+            self.device,
             None if contrast is None else tuple(contrast),
             coefficient,
             bool(cooks_filter),
@@ -305,6 +310,7 @@ class DeseqDataSet:
             self.fit_type = fit_type
             self._fits.clear()
         result = self._run()
+        self.uns["device_used"] = result.attrs["device_used"]
         self.obs["size_factors"] = result.attrs["size_factors"]
         for name, column in (
             ("genewise_dispersions", "dispGeneEst"),

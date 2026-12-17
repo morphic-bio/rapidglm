@@ -12,9 +12,9 @@ extension; ``rapidglm.statsmodels.GLM`` is a drop-in replacement for
 import numpy as np
 
 from . import special
-from .capi import bulk_de, edger_ql, fit_batch, library_version, qtl, scan, sceptre, sceptre_grid
+from .capi import bulk_de, cuda_available, edger_ql, fit_batch, library_version, qtl, scan, sceptre, sceptre_grid
 
-__all__ = ["bulk_de", "edger_ql", "sceptre", "sceptre_grid", "scan", "qtl", "fit_batch", "fit", "library_version",
+__all__ = ["bulk_de", "cuda_available", "edger_ql", "sceptre", "sceptre_grid", "scan", "qtl", "fit_batch", "fit", "library_version",
            "special"]
 __version__ = "1.7.0"
 

@@ -593,3 +593,73 @@ BOOST_AUTO_TEST_CASE(convergence_by_the_chord_step_matches_further_iterations) {
                        1e-10 * (1 + std::abs(exact.log_likelihood)));
         }
 }
+
+BOOST_AUTO_TEST_CASE(six_column_assignment_products_and_fitted_probabilities) {
+    Matrix x(37, 6);
+    const Vector beta = {-1, 0.25, -0.5, 0.75, -0.125, 1};
+    Vector offset(x.rows), v(x.rows), expected(x.cols);
+    for (std::size_t i = 0; i < x.rows; ++i) {
+        v[i] = (int(i % 7) - 2) / 8.0;
+        offset[i] = i < 2 ? (i ? 100.0 : -100.0) : v[i];
+        for (std::size_t j = 0; j < x.cols; ++j) {
+            x(i, j) = j ? (int((i + 3) * j % 17) - 8) / 4.0 : 1;
+            expected[j] += x(i, j) * v[i];
+        }
+    }
+    const auto product = detail::xtv(x, v);
+    BOOST_TEST(product == expected, boost::test_tools::per_element());
+    const auto eta = detail::matvec(x, beta);
+    const auto mu = detail::means(x, beta, offset, Family::binomial);
+    BOOST_REQUIRE_EQUAL(mu.size(), x.rows);
+    for (std::size_t i = 0; i < x.rows; ++i)
+        BOOST_TEST(mu[i] == detail::mean_link(eta[i] + offset[i], Family::binomial));
+}
+
+#if defined(RAPIDGLM_NEWTON_TRIAL) && defined(RAPIDGLM_VMATH_AVX2)
+BOOST_AUTO_TEST_CASE(newton_trial_products_and_inverse_columns) {
+    if (!vmath::avx2_active())
+        return;
+    std::mt19937 rng(17);
+    std::normal_distribution<double> normal;
+    for (std::size_t p : {4u, 5u, 6u, 7u, 16u, 17u, 43u, 65u}) {
+        Matrix x(2 * p + 3, p);
+        Vector w(x.rows);
+        for (auto &v : x.values)
+            v = normal(rng);
+        for (auto &v : w)
+            v = std::abs(normal(rng));
+        const Matrix a = detail::crossprod(x, w);
+        for (std::size_t j = 0; j < p; ++j)
+            for (std::size_t k = 0; k <= j; ++k) {
+                double expected = 0;
+                std::size_t i = 0;
+                auto term = [&](std::size_t r) { return w[r] * x(r, j) * x(r, k); };
+                for (; i + 4 <= x.rows; i += 4)
+                    expected += term(i) + term(i + 1) + term(i + 2) + term(i + 3);
+                for (; i < x.rows; ++i)
+                    expected += term(i);
+                BOOST_TEST(a(j, k) == expected);
+                BOOST_TEST(a(k, j) == expected);
+            }
+        detail::Cholesky factor(a);
+        BOOST_REQUIRE(factor.ok);
+        if (!detail::Cholesky::in_house(p))
+            continue;
+        Matrix inv(p, p);
+        detail::trial_inverse(factor.l, factor.scale, &inv);
+        double norm = 0;
+        for (std::size_t j = 0; j < p; ++j) {
+            Vector unit(p);
+            unit[j] = 1;
+            factor.substitute(unit);
+            double sum = 0;
+            for (std::size_t k = 0; k < p; ++k) {
+                BOOST_TEST(inv(k, j) == unit[k] / factor.scale[k] / factor.scale[j]);
+                sum += std::abs(unit[k]);
+            }
+            norm = std::max(norm, sum);
+        }
+        BOOST_TEST(detail::trial_inverse(factor.l, factor.scale, nullptr) == norm);
+    }
+}
+#endif

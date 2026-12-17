@@ -1,5 +1,9 @@
 #pragma once
 #include "kernels.hpp"
+#ifdef RAPIDGLM_CUDA_TRIAL
+#include "gpu_trial.hpp"
+#include <climits>
+#endif
 #include "qtl_lockstep.hpp"
 #include "workflows.hpp"
 #include <array>
@@ -372,6 +376,13 @@ inline double chi1_sf(double x, double ncp) {
     return boost::math::cdf(
         boost::math::complement(boost::math::non_central_chi_squared_distribution<>(1, ncp), x));
 }
+// For one degree of freedom X = (Z + shift)^2, Z standard normal.
+// Evaluate both tails directly to avoid subtracting a CDF close to one.
+inline double shifted_normal_tail(double magnitude, double shift) {
+    constexpr double inv_sqrt_two = 0.70710678118654752440;
+    return 0.5 * (std::erfc((magnitude - shift) * inv_sqrt_two) +
+                  std::erfc((magnitude + shift) * inv_sqrt_two));
+}
 // Beta(k, n) by maximum likelihood, from p-values in (0, 1): Newton steps with
 // step halving on the concave log likelihood, from the method of moments.
 inline bool beta_mle(const std::vector<double> &p, double &k, double &n) {
@@ -463,8 +474,7 @@ inline BetaCalibration beta_calibration(const std::vector<double> &maxima,
             p.push_back(std::clamp(chi1_sf(s, ncp), tiny, 1 - eps));
         return p;
     };
-    auto shape = [&](double ncp) {
-        const auto p = pvalues(ncp);
+    const auto shape_of = [](const Vector &p) {
         double mean = 0, var = 0;
         for (double v : p)
             mean += v;
@@ -474,9 +484,22 @@ inline BetaCalibration beta_calibration(const std::vector<double> &maxima,
         var /= static_cast<double>(p.size());
         return var > 0 ? mean * (mean * (1 - mean) / var - 1) - 1 : nan;
     };
+    // During bisection only the sign matters. Use the normal identity
+    // on the original magnitudes and keep the original chi-square path
+    // for the endpoints, ambiguous signs and the final likelihood fit.
+    Vector trial(maxima.size());
+    const auto shape = [&](double ncp) {
+        const double shift = std::sqrt(ncp);
+        for (std::size_t i = 0; i < maxima.size(); ++i)
+            trial[i] = std::clamp(shifted_normal_tail(maxima[i], shift), tiny, 1 - eps);
+        const double value = shape_of(trial);
+        if (!std::isfinite(value) || std::abs(value) < 1e-8)
+            return shape_of(pvalues(ncp));
+        return value;
+    };
     // Bracket the root of shape(ncp) on [0, 100] and bisect; without a sign change
     // keep the endpoint closer to the root.
-    double lo = 0, hi = 100, flo = shape(lo), fhi = shape(hi);
+    double lo = 0, hi = 100, flo = shape_of(pvalues(lo)), fhi = shape_of(pvalues(hi));
     if (!std::isfinite(flo) || !std::isfinite(fhi))
         return out;
     if (flo * fhi > 0)
@@ -514,6 +537,50 @@ inline void qtl_shuffle(const Stream &stream, std::size_t b, std::vector<std::si
     for (std::size_t r = index.size(); r > 1; --r)
         std::swap(index[r - 1], index[static_cast<std::size_t>(rng.bounded(r))]);
 }
+#ifdef RAPIDGLM_GPU_FITS
+// Buffer many more null fits than the eight permutations the downstream
+// candidate screen scores together. Preserve each pair of shuffled count
+// and library size, and restore results in the original permutation order.
+struct CudaPermutations {
+    static constexpr std::size_t capacity = 1024;
+    std::vector<FitResult> fits;
+    Vector counts, offsets;
+    bool enabled = false;
+    void prepare(const Matrix &x, const Vector &y, const FitOptions &o, const Stream &stream,
+                 std::size_t first, std::size_t total, std::vector<std::size_t> &index) {
+        const auto count = std::min(capacity, total - first), n = x.rows;
+        counts.resize(n * count);
+        offsets.resize(n * count);
+        for (std::size_t k = 0; k < count; ++k) {
+            qtl_shuffle(stream, first + k, index);
+            for (std::size_t i = 0; i < n; ++i) {
+                counts[k * n + i] = y[index[i]];
+                offsets[k * n + i] = o.offset.empty() ? 0 : o.offset[index[i]];
+            }
+        }
+        fits = gpu_trial::fit_nulls(x, o, counts, offsets, false);
+    }
+    bool restore(std::size_t b, const Matrix &x, FitOptions &options, FitResult &r,
+                 QtlLockstepFit &state) const {
+        const auto k = b % capacity, n = x.rows;
+        const Vector y(counts.begin() + k * n, counts.begin() + (k + 1) * n);
+        if (!options.offset.empty())
+            std::copy_n(offsets.begin() + k * n, n, options.offset.begin());
+        state.ok = false;
+        if (fits[k].ok()) {
+            r = rebuild_null(fits[k], x, y, options);
+            state.factor.emplace(crossprod(x, r.working_weights));
+            if (state.factor->ok && state.factor->rcond >= 1e-8) {
+                state.ok = true;
+                return true;
+            }
+            gpu_trial::rejected_fit();
+        }
+        r = fit(x, y, options);
+        return false;
+    }
+};
+#endif
 // The shuffles of qtl_shuffle with the generator's words computed in bulk.
 // CounterRng(stream, b).next64() returns the words of Philox blocks 0, 1, 2, ...
 // of draw b two at a time, in block order, and bounded(r) draws again while a
@@ -817,6 +884,11 @@ inline void qtl_projected_maxima(const Matrix &x, const QtlBasis &basis, std::ve
     // and the batch's residuals in double and, in tiles of six permutations, in
     // float.
     const bool single = precision == PermutationPrecision::single_precision;
+#ifdef RAPIDGLM_CUDA_TRIAL
+    const bool gpu = single && gpu_trial::mode == gpu_trial::Mode::gaussian;
+    if (gpu)
+        require(n <= INT_MAX && m <= INT_MAX, "cuBLAS dimensions exceed int");
+#endif
     const std::size_t columns = single ? (m + 15) / 16 * 16 : m;
     double *inverse_info = w.grown(w.inverse_info, columns);
     double *qbasis_t = nullptr, *t_t = nullptr, *fitted = nullptr, *cross = nullptr;
@@ -841,6 +913,13 @@ inline void qtl_projected_maxima(const Matrix &x, const QtlBasis &basis, std::ve
             blocked_product(block, basis.s.data(), p, rows, m, projection);
             for (std::size_t i = i0; i < i0 + rows; ++i) {
                 const double *gi = &g[i * m], *pi = &projection[(i - i0) * m];
+#ifdef RAPIDGLM_CUDA_TRIAL
+                if (gpu) {
+                    for (std::size_t q = 0; q < m; ++q)
+                        packed_g[i * m + q] = static_cast<float>(gi[q] - pi[q]);
+                    continue;
+                }
+#endif
                 float *row = packed_g + i * 16;
                 for (std::size_t q = 0; q < m; ++q)
                     row[q / 16 * n * 16 + q % 16] = static_cast<float>(gi[q] - pi[q]);
@@ -863,6 +942,10 @@ inline void qtl_projected_maxima(const Matrix &x, const QtlBasis &basis, std::ve
     for (std::size_t q = 0; q < columns; ++q)
         inverse_info[q] =
             q < m && basis.information[q] > 0 ? 1 / std::sqrt(basis.information[q]) : nan;
+#ifdef RAPIDGLM_CUDA_TRIAL
+    if (gpu)
+        gpu_trial::gaussian_genotypes(packed_g, inverse_info, n, m);
+#endif
     double norm = 0;
     for (double value : y)
         norm += value * value;
@@ -876,6 +959,12 @@ inline void qtl_projected_maxima(const Matrix &x, const QtlBasis &basis, std::ve
         for (double value : y)
             spread += (value - centre) * (value - centre);
     }
+#ifdef RAPIDGLM_CUDA_TRIAL
+    if (gpu && n <= 1024 && permutations <= UINT32_MAX && stream.test <= UINT32_MAX &&
+        gpu_trial::gaussian_permutations(y.data(), qbasis, n, p, m, stream, norm, centre,
+                                         spread / qtl_centred_ratio, permutations, maxima))
+        return;
+#endif
     // Single precision: column j's residual is its centred response (centred),
     // already in place (fallback), or y_b minus column source[j] of Q T'.
     constexpr std::size_t centred = std::numeric_limits<std::size_t>::max(), fallback = centred - 1;
@@ -940,24 +1029,42 @@ inline void qtl_projected_maxima(const Matrix &x, const QtlBasis &basis, std::ve
                         t_t[k * fits + source[j]] = t[j * p + k];
             if (fits)
                 blocked_product(qbasis_t, t_t, p, n, fits, fitted);
-            // The residuals in units of their standard deviation, six
-            // permutations at a time (zeros past the last).
-            for (std::size_t j0 = 0; j0 < count; j0 += 6) {
-                float *tile = packed_r + j0 * n;
-                const std::size_t rows = std::min<std::size_t>(6, count - j0);
-                for (std::size_t i = 0; i < n; ++i) {
-                    for (std::size_t r = 0; r < rows; ++r) {
-                        const std::size_t j = j0 + r, e = i * count + j;
-                        const double residual = source[j] == fallback ? shuffled[e]
-                                                : source[j] == centred
-                                                    ? shuffled[e] - centre
-                                                    : shuffled[e] - fitted[i * fits + source[j]];
-                        tile[i * 6 + r] = static_cast<float>(residual * inverse_scales[j]);
+#ifdef RAPIDGLM_CUDA_TRIAL
+            if (gpu) {
+                // Keep the CPU shuffle, projection decisions and double-precision
+                // scales. cuBLAS consumes n rows of contiguous permutation values.
+                for (std::size_t i = 0; i < n; ++i)
+                    for (std::size_t j = 0; j < count; ++j) {
+                        const auto e = i * count + j;
+                        const double r = source[j] == fallback ? shuffled[e]
+                                         : source[j] == centred
+                                             ? shuffled[e] - centre
+                                             : shuffled[e] - fitted[i * fits + source[j]];
+                        packed_r[e] = static_cast<float>(r * inverse_scales[j]);
                     }
-                    std::fill(tile + i * 6 + rows, tile + i * 6 + 6, 0.0f);
+                gpu_trial::gaussian_maxima(packed_r, n, m, count, row_maxima);
+            } else
+#endif
+            {
+                // The residuals in units of their standard deviation, six
+                // permutations at a time (zeros past the last).
+                for (std::size_t j0 = 0; j0 < count; j0 += 6) {
+                    float *tile = packed_r + j0 * n;
+                    const std::size_t rows = std::min<std::size_t>(6, count - j0);
+                    for (std::size_t i = 0; i < n; ++i) {
+                        for (std::size_t r = 0; r < rows; ++r) {
+                            const std::size_t j = j0 + r, e = i * count + j;
+                            const double residual =
+                                source[j] == fallback  ? shuffled[e]
+                                : source[j] == centred ? shuffled[e] - centre
+                                                       : shuffled[e] - fitted[i * fits + source[j]];
+                            tile[i * 6 + r] = static_cast<float>(residual * inverse_scales[j]);
+                        }
+                        std::fill(tile + i * 6 + rows, tile + i * 6 + 6, 0.0f);
+                    }
                 }
+                fused_maxima(packed_r, packed_g, n, count, m, inverse_info, row_maxima);
             }
-            fused_maxima(packed_r, packed_g, n, count, m, inverse_info, row_maxima);
         } else {
             blocked_product(shuffled, g.data(), n, count, m, cross);
             for (std::size_t j = 0; j < count; ++j)
@@ -1156,13 +1263,39 @@ inline CisQtlResult cis_qtl(const Matrix &design, const Responses &responses,
         // genotypes are packed once for the block products of the scores.
         if (lockstep && block > 1)
             w.terms.emplace(y, Vector(n, 1));
-        if (block > 1)
+        bool device = false;
+#ifdef RAPIDGLM_CUDA_TRIAL
+        device = gpu_trial::mode == gpu_trial::Mode::nb &&
+                 options.family == Family::negative_binomial && block > 1 && n <= 4096 &&
+                 m <= 32768 && design.cols <= 128 && n * m <= 16000000;
+        if (device)
+            gpu_trial::genotypes(g.data(), n, m);
+#endif
+#ifdef RAPIDGLM_GPU_FITS
+        detail::CudaPermutations cuda;
+        static_assert(detail::CudaPermutations::capacity % detail::qtl_score_block == 0);
+        cuda.enabled = device && lockstep && gpu_trial::fit_allowed(design, options) &&
+                       std::all_of(y.begin(), y.end(), [](double v) {
+                           return std::isfinite(v) && v >= 0 && v == std::floor(v);
+                       });
+#endif
+        if (block > 1 && !device)
             detail::pack_operand(g.data(), n, m, 8, w.packed_genotypes);
         for (std::size_t b0 = 0; b0 < (batched ? 0 : o.permutations); b0 += block) {
             const std::size_t b1 = std::min(o.permutations, b0 + block);
             auto &refits = w.refits;
             refits.resize(b1 - b0);
-            if (lockstep && block > 1) {
+#ifdef RAPIDGLM_GPU_FITS
+            if (cuda.enabled) {
+                if (b0 % cuda.capacity == 0)
+                    cuda.prepare(design, y, options, stream, b0, o.permutations, index);
+                w.lockstep_fits.resize(refits.size());
+                for (std::size_t k = 0; k < refits.size(); ++k)
+                    if (!cuda.restore(b0 + k, design, permuted, refits[k], w.lockstep_fits[k]))
+                        ++gene.permutations_refitted;
+            } else
+#endif
+                if (lockstep && block > 1) {
                 // The block's permuted responses and offsets, fitted in lockstep;
                 // a fit that leaves fit()'s regular path is refitted by fit().
                 auto &ys = w.block_y, &offs = w.block_offset;
@@ -1244,8 +1377,19 @@ inline CisQtlResult cis_qtl(const Matrix &design, const Responses &responses,
                                           ? &*w.lockstep_fits[k].factor
                                           : nullptr);
                 }
-            detail::qtl_batch_scores(design, regular, g, w.packed_genotypes, m, w.block_z,
-                                     w.block_ok, w.batch, w.scores, &factors);
+            // Only a maximum is needed. A CUDA screen selects the union of
+            // possible winners across this block for native double rescoring.
+            const auto *scored_g = &g;
+            std::size_t scored_m = m;
+#ifdef RAPIDGLM_CUDA_TRIAL
+            if (device && !regular.empty()) {
+                scored_g = &gpu_trial::screen(design, regular, factors, g, m);
+                scored_m = scored_g->size() / n;
+                detail::pack_operand(scored_g->data(), n, scored_m, 8, w.packed_genotypes);
+            }
+#endif
+            detail::qtl_batch_scores(design, regular, *scored_g, w.packed_genotypes, scored_m,
+                                     w.block_z, w.block_ok, w.batch, w.scores, &factors);
             for (std::size_t k = 0, j = 0; k < refits.size(); ++k) {
                 if (!refits[k].ok() || refits[k].has_boundary()) {
                     ++gene.permutations_failed;

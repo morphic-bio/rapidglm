@@ -4,6 +4,11 @@
 
 #include "qtl_run.hpp"
 
+#ifdef RAPIDGLM_CUDA_C_API
+#include <cuda_runtime_api.h>
+#include <mutex>
+#include <shared_mutex>
+#endif
 #include <array>
 #include <cstring>
 #include <deque>
@@ -211,7 +216,8 @@ SceptreOptions sceptre_options(const rapidglm_sceptre_options &c, std::size_t ce
                                                                        : Integration::union_guides;
     o.resampling.side = side(c.side);
     o.resampling.approximate = c.approximate != 0;
-    o.resampling.fit_check = fit_check(c.fit_check);
+    if (c.fit_check != RAPIDGLM_FIT_CHECK_AUTO)
+        o.resampling.fit_check = fit_check(c.fit_check);
     o.resampling.confirm = c.confirm_draws;
     budgets(o.resampling, c.budgets, c.n_budgets);
     o.resampling.screen = c.screen;
@@ -226,7 +232,17 @@ SceptreOptions sceptre_options(const rapidglm_sceptre_options &c, std::size_t ce
     o.max_mito = c.max_mito;
     o.threads = c.threads;
     o.bonferroni_adjustment = c.bonferroni != 0;
-    o.crt_draw = crt_draw(c.crt_draw);
+    if (c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX || c.crt_draw == RAPIDGLM_CRT_HAZARD_PHILOX) {
+#ifdef RAPIDGLM_CUDA_C_API
+        require(o.crt, "Philox samplers require CRT");
+        o.crt_draw = c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX ? CrtDraw::alias_philox
+                                                             : CrtDraw::hazard_philox;
+#else
+        throw std::invalid_argument("Philox samplers require a RAPIDGLM_CUDA_C_API build");
+#endif
+    } else {
+        o.crt_draw = crt_draw(c.crt_draw);
+    }
     o.stream_keys = stream_keys(c.stream_keys);
     if (c.response_ids)
         for (std::size_t j = 0; j < responses; ++j)
@@ -239,6 +255,106 @@ SceptreOptions sceptre_options(const rapidglm_sceptre_options &c, std::size_t ce
     o.batch_scoring = c.batch_scoring != 0;
     return o;
 }
+#ifdef RAPIDGLM_CUDA_C_API
+// The CLI configures its workers once. In a binding, protect that shared
+// configuration for the whole call, while still allowing concurrent CPU calls.
+std::shared_mutex application_mutex;
+#endif
+struct ApplicationExecution {
+    bool cuda = false;
+#ifdef RAPIDGLM_CUDA_C_API
+    std::shared_lock<std::shared_mutex> cpu_lock;
+    std::unique_lock<std::shared_mutex> gpu_lock;
+    ~ApplicationExecution() {
+        if (gpu_lock.owns_lock())
+            gpu_trial::end_screen();
+    }
+#endif
+    void select(int device, bool eligible, const char *unsupported) {
+        require(device >= RAPIDGLM_DEVICE_CPU && device <= RAPIDGLM_DEVICE_AUTO, "unknown device");
+        require(device != RAPIDGLM_DEVICE_CUDA || eligible, unsupported);
+        cuda = device != RAPIDGLM_DEVICE_CPU && eligible && rapidglm_cuda_available();
+        require(cuda || device != RAPIDGLM_DEVICE_CUDA,
+                "CUDA requires a RAPIDGLM_CUDA_C_API build and CUDA device 0");
+#ifdef RAPIDGLM_CUDA_C_API
+        if (cuda)
+            gpu_lock = std::unique_lock<std::shared_mutex>(application_mutex);
+        else
+            cpu_lock = std::shared_lock<std::shared_mutex>(application_mutex);
+#endif
+    }
+    void record_device(rapidglm_table &t) const {
+        t.scalars.emplace_back("device_used", cuda ? RAPIDGLM_DEVICE_CUDA : RAPIDGLM_DEVICE_CPU);
+    }
+};
+struct SceptreExecution : ApplicationExecution {
+    void configure(SceptreOptions &o, const rapidglm_sceptre_options &c, int device, bool tier2,
+                   const Matrix &x) {
+        const bool eligible =
+            o.high_moi && o.crt && !o.nt_controls && o.batch_scoring && x.cols <= 6 &&
+            x.rows <= 1000000 &&
+            (c.crt_draw == RAPIDGLM_CRT_HAZARD || c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX ||
+             c.crt_draw == RAPIDGLM_CRT_HAZARD_PHILOX);
+        select(device, eligible,
+               "CUDA requires high-MOI batched CRT, complement controls, hazard "
+               "or Philox sampling, <=6 design columns and <=1000000 cells");
+        require(cuda || !tier2, "gasperini_tier2 requires eligible device=cuda or device=auto");
+        auto &r = o.resampling;
+        if (c.approximate == RAPIDGLM_APPROXIMATE_AUTO)
+            r.approximate = !cuda || c.fit_check != RAPIDGLM_FIT_CHECK_AUTO ||
+                            (r.confirm != ResampleOptions::automatic_confirm && r.confirm > 0);
+#ifdef RAPIDGLM_CUDA_C_API
+        if (!cuda)
+            return;
+        o.reuse_draws = false;
+        if (c.fit_check == RAPIDGLM_FIT_CHECK_AUTO)
+            r.fit_check = FitCheck::strict;
+        if (!r.approximate && !c.budgets)
+            r.budgets = {499, 4999999};
+        using namespace gpu_trial;
+        configure_crt();
+        if (tier2)
+            require(!r.approximate && r.side == Side::both && r.screen == 0.02 &&
+                        r.budgets == std::vector<std::size_t>{499, 4999999} &&
+                        c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX && crt_tuning.counts,
+                    "gasperini_tier2 requires two-sided empirical alias_philox device counts, "
+                    "screen 0.02 and budgets [499, 4999999]");
+        crt_tuning.gasperini_tier2 = tier2;
+        mode = Mode::crt;
+        crt_mode = c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX ? CrtMode::fused : CrtMode::packed;
+        philox_hazard = c.crt_draw != RAPIDGLM_CRT_HAZARD;
+        fit_mode = FitMode::compact;
+        binomial_assignments = true;
+        begin_screen();
+#endif
+    }
+    void record(rapidglm_table &t) const {
+        record_device(t);
+        auto add = [&](const char *name, std::uint64_t count) {
+            t.scalars.emplace_back(name, static_cast<double>(count));
+        };
+#ifdef RAPIDGLM_CUDA_C_API
+        if (cuda) {
+            const auto stats = gpu_trial::crt_stats();
+            const auto fits = gpu_trial::fit_stats();
+            add("gpu_draws", stats.draws);
+            add("gpu_batches", stats.batches);
+            add("gpu_counted_pairs", stats.counted_pairs);
+            add("gpu_cache_passes", stats.cache_passes);
+            add("gpu_largest_cache_bytes", stats.largest_cache_bytes);
+            add("gpu_null_attempts", fits.null_attempts);
+            add("gpu_null_retries", fits.null_retries);
+            add("gpu_assignment_attempts", fits.assignment_attempts);
+            add("gpu_assignment_retries", fits.assignment_retries);
+            return;
+        }
+#endif
+        for (auto name : {"gpu_draws", "gpu_batches", "gpu_counted_pairs", "gpu_cache_passes",
+                          "gpu_largest_cache_bytes", "gpu_null_attempts", "gpu_null_retries",
+                          "gpu_assignment_attempts", "gpu_assignment_retries"})
+            add(name, 0);
+    }
+};
 CellQC sceptre_qc(const rapidglm_sceptre_options &c, std::size_t cells) {
     CellQC qc;
     qc.total_counts = optional_vector(c.qc_total, cells);
@@ -354,6 +470,16 @@ int rapidglm_division_mode(void) {
     guarded([&] { mode = static_cast<int>(vmath::division_mode()); });
     return mode;
 }
+int rapidglm_cuda_available(void) {
+#ifdef RAPIDGLM_CUDA_C_API
+    int count = 0, current = 0;
+    return cudaGetDeviceCount(&count) == cudaSuccess && count > 0 &&
+           cudaGetDevice(&current) == cudaSuccess && current == 0;
+#else
+    return 0;
+#endif
+}
+
 int rapidglm_c_api_version(void) {
     return RAPIDGLM_C_API_VERSION;
 }
@@ -500,6 +626,11 @@ void rapidglm_bulk_options_init(rapidglm_bulk_options *o) {
 
 int rapidglm_bulk_de(const rapidglm_dense *design, const rapidglm_sparse *counts,
                      const rapidglm_bulk_options *options, rapidglm_table **result) {
+    return rapidglm_bulk_de_ex(design, counts, options, RAPIDGLM_DEVICE_CPU, result);
+}
+
+int rapidglm_bulk_de_ex(const rapidglm_dense *design, const rapidglm_sparse *counts,
+                        const rapidglm_bulk_options *options, int device, rapidglm_table **result) {
     return guarded([&] {
         require(result != nullptr, "result pointer required");
         const auto c = effective(options, rapidglm_bulk_options_init);
@@ -542,6 +673,19 @@ int rapidglm_bulk_de(const rapidglm_dense *design, const rapidglm_sparse *counts
             c.lfc_shrinkage == RAPIDGLM_SHRINK_NORMAL ? LfcShrinkage::normal : LfcShrinkage::none;
         o.seed = c.seed;
         o.threads = c.threads;
+        ApplicationExecution execution;
+        const bool eligible = x.rows && x.rows <= 1024 && x.cols && x.cols <= 12 && y.cols &&
+                              y.cols <= 100000000 / x.rows &&
+                              std::all_of(x.values.begin(), x.values.end(),
+                                          [](double v) { return v == 0 || v == 1; });
+        execution.select(device, eligible,
+                         "CUDA bulk DE requires a binary design, <=1024 samples, "
+                         "<=12 columns and <=100M entries");
+#ifdef RAPIDGLM_CUDA_C_API
+        gpu_newton::DeStats stats;
+        if (execution.cuda)
+            o.gpu_stats = &stats;
+#endif
         const auto r = bulk_de(x, y, o);
         auto t = std::make_unique<rapidglm_table>();
         t->rows = r.genes.size();
@@ -589,6 +733,13 @@ int rapidglm_bulk_de(const rapidglm_dense *design, const rapidglm_sparse *counts
                       {"filter_theta", r.filter_theta},
                       {"replaced_genes", static_cast<double>(r.replaced_genes)}};
         t->scalars.emplace_back("division_mode", static_cast<int>(vmath::division_mode()));
+        execution.record_device(*t);
+#ifdef RAPIDGLM_CUDA_C_API
+        t->scalars.emplace_back("gpu_gene_searches", stats.gene_searches);
+        t->scalars.emplace_back("gpu_gene_retries", stats.gene_retries);
+        t->scalars.emplace_back("gpu_map_searches", stats.map_searches);
+        t->scalars.emplace_back("gpu_map_retries", stats.map_retries);
+#endif
         t->vectors = {{"size_factors", r.size_factors},
                       {"lfc_prior_variance", r.lfc_prior_variance}};
         *result = t.release();
@@ -615,6 +766,11 @@ void rapidglm_ql_options_init(rapidglm_ql_options *o) {
 
 int rapidglm_edger_ql(const rapidglm_dense *design, const rapidglm_sparse *counts,
                       const rapidglm_ql_options *options, rapidglm_table **result) {
+    return rapidglm_edger_ql_ex(design, counts, options, RAPIDGLM_DEVICE_CPU, result);
+}
+
+int rapidglm_edger_ql_ex(const rapidglm_dense *design, const rapidglm_sparse *counts,
+                         const rapidglm_ql_options *options, int device, rapidglm_table **result) {
     return guarded([&] {
         require(result != nullptr, "result pointer required");
         const auto c = effective(options, rapidglm_ql_options_init);
@@ -640,6 +796,14 @@ int rapidglm_edger_ql(const rapidglm_dense *design, const rapidglm_sparse *count
         o.dispersion = c.dispersion;
         o.prior_count = c.prior_count;
         o.threads = c.threads;
+        ApplicationExecution execution;
+        execution.select(device, o.tmm && !c.norm_factors && x.rows && y.cols <= 100000000 / x.rows,
+                         "CUDA edgeR requires TMM, no supplied norm_factors and <=100M entries");
+#ifdef RAPIDGLM_CUDA_C_API
+        gpu_newton::DeStats stats;
+        if (execution.cuda)
+            o.gpu_stats = &stats;
+#endif
         const auto r = edger_ql(x, y, h, o);
         auto t = std::make_unique<rapidglm_table>();
         t->rows = r.genes.size();
@@ -678,6 +842,11 @@ int rapidglm_edger_ql(const rapidglm_dense *design, const rapidglm_sparse *count
                       {"kept", static_cast<double>(r.kept)},
                       {"top_genes", static_cast<double>(r.top_genes)}};
         t->scalars.emplace_back("division_mode", static_cast<int>(vmath::division_mode()));
+        execution.record_device(*t);
+#ifdef RAPIDGLM_CUDA_C_API
+        t->scalars.emplace_back("gpu_tmm_samples", stats.tmm_samples);
+        t->scalars.emplace_back("gpu_tmm_retries", stats.tmm_retries);
+#endif
         t->vectors = {{"library_sizes", r.library_sizes},
                       {"filtered_library_sizes", r.filtered_library_sizes},
                       {"norm_factors", r.norm_factors},
@@ -706,6 +875,14 @@ int rapidglm_qtl(const rapidglm_qtl_phenotypes *phenotypes, const rapidglm_qtl_g
                  const rapidglm_dense *covariates, const double *library_sizes,
                  const rapidglm_qtl_options *options, rapidglm_table **result,
                  rapidglm_table **nominal) {
+    return rapidglm_qtl_ex(phenotypes, genotypes, covariates, library_sizes, options,
+                           RAPIDGLM_DEVICE_CPU, result, nominal);
+}
+
+int rapidglm_qtl_ex(const rapidglm_qtl_phenotypes *phenotypes,
+                    const rapidglm_qtl_genotypes *genotypes, const rapidglm_dense *covariates,
+                    const double *library_sizes, const rapidglm_qtl_options *options, int device,
+                    rapidglm_table **result, rapidglm_table **nominal) {
     return guarded([&] {
         require(result != nullptr, "result pointer required");
         const auto c = effective(options, rapidglm_qtl_options_init);
@@ -797,6 +974,22 @@ int rapidglm_qtl(const rapidglm_qtl_phenotypes *phenotypes, const rapidglm_qtl_g
         o.permutation_fits = c.permutation_fits == RAPIDGLM_QTL_FITS_LOCKSTEP
                                  ? PermutationFits::lockstep
                                  : PermutationFits::separate;
+        ApplicationExecution execution;
+        const bool gaussian = detail::qtl_projected_permutations(o.model) &&
+                              o.permutation_precision == PermutationPrecision::single_precision;
+        const bool nb = o.model.family == Family::negative_binomial && n <= 4096 && x.cols <= 128;
+        execution.select(device, o.permutations && (gaussian || nb),
+                         "CUDA QTL requires permutations and either projected single-precision "
+                         "Gaussian scores or NB with <=4096 samples and <=128 design columns");
+#ifdef RAPIDGLM_CUDA_C_API
+        if (execution.cuda) {
+            using namespace gpu_trial;
+            mode = gaussian ? Mode::gaussian : Mode::nb;
+            if (nb)
+                fit_mode = FitMode::specialized;
+            begin_screen();
+        }
+#endif
         const auto r = cis_qtl(x, responses, g, phenotype_list, o);
         const auto info = qtl_run::run_info(o, r);
 
@@ -873,6 +1066,17 @@ int rapidglm_qtl(const rapidglm_qtl_phenotypes *phenotypes, const rapidglm_qtl_g
             {"permutation_fits_used", info.refits ? double(c.permutation_fits) : rapidglm::nan}};
         cis->scalars.emplace_back("division_mode", static_cast<int>(vmath::division_mode()));
 
+        execution.record_device(*cis);
+#ifdef RAPIDGLM_CUDA_C_API
+        const auto stats = execution.cuda ? gpu_trial::qtl_stats() : gpu_trial::QtlStats{};
+        const auto fits = execution.cuda ? gpu_trial::fit_stats() : gpu_trial::FitStats{};
+        cis->scalars.emplace_back("gpu_batches", stats.batches);
+        cis->scalars.emplace_back("gpu_permutations", stats.permutations);
+        cis->scalars.emplace_back("gpu_variant_scores", stats.scores);
+        cis->scalars.emplace_back("gpu_shuffles", stats.shuffles);
+        cis->scalars.emplace_back("gpu_null_attempts", fits.null_attempts);
+        cis->scalars.emplace_back("gpu_null_retries", fits.null_retries);
+#endif
         std::unique_ptr<rapidglm_table> pairs;
         if (nominal) {
             pairs = std::make_unique<rapidglm_table>();
@@ -994,6 +1198,7 @@ void rapidglm_sceptre_options_init(rapidglm_sceptre_options *o, int high_moi) {
     o->effect_fits = RAPIDGLM_EFFECTS_SIGNIFICANT;
     o->crt_draw = RAPIDGLM_CRT_HAZARD;
     o->screen = d.resampling.screen;
+    o->fit_check = RAPIDGLM_FIT_CHECK_AUTO;
     o->confirm_draws = d.resampling.confirm;
     o->cell_qc = d.cell_qc;
     o->assignment_qc = d.assignment_qc;
@@ -1016,6 +1221,18 @@ int rapidglm_sceptre(const rapidglm_dense *design, const rapidglm_sparse *respon
                      const int *guide_non_targeting, size_t n_pairs, const size_t *pair_responses,
                      const char *const *pair_targets, const int *pair_kinds,
                      const rapidglm_sceptre_options *options, rapidglm_table **result) {
+    return rapidglm_sceptre_ex(design, responses, assignments, n_guides, guide_ids, guide_targets,
+                               guide_non_targeting, n_pairs, pair_responses, pair_targets,
+                               pair_kinds, options, RAPIDGLM_DEVICE_CPU, 0, result);
+}
+
+int rapidglm_sceptre_ex(const rapidglm_dense *design, const rapidglm_sparse *responses,
+                        const rapidglm_sparse *assignments, size_t n_guides,
+                        const char *const *guide_ids, const char *const *guide_targets,
+                        const int *guide_non_targeting, size_t n_pairs,
+                        const size_t *pair_responses, const char *const *pair_targets,
+                        const int *pair_kinds, const rapidglm_sceptre_options *options, int device,
+                        int gasperini_tier2, rapidglm_table **result) {
     return guarded([&] {
         require(result != nullptr, "result pointer required");
         require(options != nullptr, "options required");
@@ -1025,9 +1242,13 @@ int rapidglm_sceptre(const rapidglm_dense *design, const rapidglm_sparse *respon
         const auto a = sparse(assignments);
         const auto guides = sceptre_guides(n_guides, guide_ids, guide_targets, guide_non_targeting);
         const auto pairs = sceptre_pairs(n_pairs, pair_responses, pair_targets, pair_kinds);
-        const auto o = sceptre_options(c, x.rows, y.cols);
+        auto o = sceptre_options(c, x.rows, y.cols);
+        SceptreExecution execution;
+        execution.configure(o, c, device, gasperini_tier2 != 0, x);
         const auto r = sceptre(x, y, a, guides, pairs, sceptre_qc(c, x.rows), o);
-        *result = sceptre_table(r, c.crt_draw).release();
+        auto t = sceptre_table(r, c.crt_draw);
+        execution.record(*t);
+        *result = t.release();
     });
 }
 
@@ -1041,6 +1262,24 @@ int rapidglm_sceptre_grid(const rapidglm_dense *design, const rapidglm_sparse *r
                           const size_t *pair_responses, const char *const *pair_targets,
                           const int *pair_kinds, const rapidglm_sceptre_options *options,
                           rapidglm_table **result, rapidglm_table **tally) {
+    return rapidglm_sceptre_grid_ex(
+        design, responses, assignments, n_guides, guide_ids, guide_targets, guide_non_targeting,
+        n_discovery, discovery_targets, n_negative, negative_targets, n_grid_responses,
+        grid_responses, n_pairs, pair_responses, pair_targets, pair_kinds, options,
+        RAPIDGLM_DEVICE_CPU, 0, result, tally);
+}
+
+int rapidglm_sceptre_grid_ex(const rapidglm_dense *design, const rapidglm_sparse *responses,
+                             const rapidglm_sparse *assignments, size_t n_guides,
+                             const char *const *guide_ids, const char *const *guide_targets,
+                             const int *guide_non_targeting, size_t n_discovery,
+                             const char *const *discovery_targets, size_t n_negative,
+                             const char *const *negative_targets, size_t n_grid_responses,
+                             const size_t *grid_responses, size_t n_pairs,
+                             const size_t *pair_responses, const char *const *pair_targets,
+                             const int *pair_kinds, const rapidglm_sceptre_options *options,
+                             int device, int gasperini_tier2, rapidglm_table **result,
+                             rapidglm_table **tally) {
     return guarded([&] {
         require(result != nullptr, "result pointer required");
         require(options != nullptr, "options required");
@@ -1058,9 +1297,12 @@ int rapidglm_sceptre_grid(const rapidglm_dense *design, const rapidglm_sparse *r
         if (n_grid_responses)
             grid.responses.assign(grid_responses, grid_responses + n_grid_responses);
         grid.pairs = sceptre_pairs(n_pairs, pair_responses, pair_targets, pair_kinds);
-        const auto o = sceptre_options(c, x.rows, y.cols);
+        auto o = sceptre_options(c, x.rows, y.cols);
+        SceptreExecution execution;
+        execution.configure(o, c, device, gasperini_tier2 != 0, x);
         const auto r = sceptre_grid(x, y, a, guides, grid, sceptre_qc(c, x.rows), o);
         auto t = sceptre_table(r.result, c.crt_draw);
+        execution.record(*t);
         if (tally) {
             auto counts = std::make_unique<rapidglm_table>();
             counts->rows = r.tally.size();

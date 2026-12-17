@@ -2,7 +2,11 @@
 #include "io.hpp"
 #include "qtl_cli.hpp"
 #include "tiles.hpp"
+#ifdef RAPIDGLM_CUDA_TRIAL
+#include <rapidglm/gpu_trial.hpp>
+#endif
 #include <chrono>
+#include <cstdlib>
 #include <ctime>
 #include <functional>
 #include <future>
@@ -12,6 +16,9 @@
 #include <unistd.h>
 using namespace rapidglm;
 namespace io = rapidglm::cli;
+#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
+#include "adaptive_projection/screen.hpp"
+#endif
 int main(int argc, char **argv) {
     try {
         if (argc == 2 && std::string(argv[1]) == "--version") {
@@ -33,13 +40,100 @@ int main(int argc, char **argv) {
                     command == "bulk-de" || command == "pseudobulk-de" || command == "da-lr" ||
                     command == "dose-trend" || command == "qtl" || command == "edger-ql",
                 "unknown command");
+        if (const char *gpu = std::getenv("RAPIDGLM_GPU"); gpu && *gpu) {
+#ifdef RAPIDGLM_CUDA_TRIAL
+            if (command == "qtl" && std::string(gpu) == "nb")
+                gpu_trial::mode = gpu_trial::Mode::nb;
+            else if (command == "qtl" && std::string(gpu) == "gaussian")
+                gpu_trial::mode = gpu_trial::Mode::gaussian;
+            else if (command == "sceptre" && std::string(gpu) == "crt")
+                gpu_trial::mode = gpu_trial::Mode::crt;
+            else
+                throw std::invalid_argument(
+                    "RAPIDGLM_GPU expects nb or gaussian for qtl or crt for sceptre");
+            if (gpu_trial::mode == gpu_trial::Mode::crt)
+                gpu_trial::configure_crt();
+            std::atexit(gpu_trial::report);
+#else
+            (void)gpu;
+            throw std::invalid_argument("RAPIDGLM_GPU requires a RAPIDGLM_CUDA_TRIAL build");
+#endif
+        }
+        if (const char *crt = std::getenv("RAPIDGLM_GPU_CRT"); crt && *crt) {
+#ifdef RAPIDGLM_CUDA_TRIAL
+            require(gpu_trial::mode == gpu_trial::Mode::crt,
+                    "RAPIDGLM_GPU_CRT needs RAPIDGLM_GPU=crt");
+            if (std::string(crt) == "sums")
+                gpu_trial::crt_mode = gpu_trial::CrtMode::sums;
+            else if (std::string(crt) == "project")
+                gpu_trial::crt_mode = gpu_trial::CrtMode::project;
+            else if (std::string(crt) == "resident")
+                gpu_trial::crt_mode = gpu_trial::CrtMode::resident;
+            else if (std::string(crt) == "packed")
+                gpu_trial::crt_mode = gpu_trial::CrtMode::packed;
+            else
+                throw std::invalid_argument(
+                    "RAPIDGLM_GPU_CRT expects sums, project, resident or packed");
+#else
+            throw std::invalid_argument("RAPIDGLM_GPU_CRT requires a RAPIDGLM_CUDA_TRIAL build");
+#endif
+        }
+        if (const char *fits = std::getenv("RAPIDGLM_GPU_FIT"); fits && *fits) {
+#ifdef RAPIDGLM_GPU_FITS
+            require(gpu_trial::mode == gpu_trial::Mode::nb ||
+                        gpu_trial::mode == gpu_trial::Mode::crt,
+                    "RAPIDGLM_GPU_FIT needs RAPIDGLM_GPU=nb or crt");
+            if (std::string(fits) == "specialized")
+                gpu_trial::fit_mode = gpu_trial::FitMode::specialized;
+            else if (std::string(fits) == "generic")
+                gpu_trial::fit_mode = gpu_trial::FitMode::generic;
+            else if (std::string(fits) == "compact" && gpu_trial::mode == gpu_trial::Mode::crt)
+                gpu_trial::fit_mode = gpu_trial::FitMode::compact;
+            else
+                throw std::invalid_argument(
+                    "RAPIDGLM_GPU_FIT expects generic, specialized or compact (CRT only)");
+#else
+            throw std::invalid_argument(
+                "RAPIDGLM_GPU_FIT requires RAPIDGLM_GPU_NEWTON and RAPIDGLM_CUDA_TRIAL");
+#endif
+        }
+        if (const char *a = std::getenv("RAPIDGLM_GPU_ASSIGNMENT"); a && *a) {
+#ifdef RAPIDGLM_GPU_FITS
+            require(gpu_trial::mode == gpu_trial::Mode::crt && std::string(a) == "binomial",
+                    "RAPIDGLM_GPU_ASSIGNMENT expects binomial with RAPIDGLM_GPU=crt");
+            gpu_trial::binomial_assignments = true;
+#else
+            throw std::invalid_argument(
+                "RAPIDGLM_GPU_ASSIGNMENT requires RAPIDGLM_GPU_NEWTON and RAPIDGLM_CUDA_TRIAL");
+#endif
+        }
         auto start = std::chrono::steady_clock::now();
+        double sceptre_call_seconds = -1;
+        double bulk_call_seconds = -1;
+#ifdef RAPIDGLM_DE_TRIAL
+        require(command == "bulk-de" || command == "edger-ql",
+                "rapidglm_gpu_de supports bulk-de and edger-ql");
+#endif
+        bool gpu_crt = false;
+#ifdef RAPIDGLM_CUDA_TRIAL
+        gpu_crt = gpu_trial::mode == gpu_trial::Mode::crt;
+#endif
         io::Tree config;
         auto config_file = io::input(argv[2]);
         std::string config_text((std::istreambuf_iterator<char>(config_file)),
                                 std::istreambuf_iterator<char>());
         std::istringstream config_stream(config_text);
         boost::property_tree::read_json(config_stream, config);
+#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
+        require(command == "sceptre" && gpu_crt && config.count("confirmation_seed") &&
+                    !config.get<bool>("gasperini_tier2", false),
+                "adaptive benchmark requires sceptre, RAPIDGLM_GPU=crt and confirmation_seed");
+#else
+        require(!config.count("confirmation_seed"),
+                "confirmation_seed requires the separate rapidglm_gpu_adaptive benchmark");
+#endif
+        const bool tier2 = config.get<bool>("gasperini_tier2", false);
+        require(!tier2 || gpu_crt, "gasperini_tier2 requires RAPIDGLM_GPU=crt");
         const vmath::DivisionScope division(
             config.count("division") ? vmath::parse_division(config.get<std::string>("division"))
                                      : DivisionMode::inherit);
@@ -49,6 +143,9 @@ int main(int argc, char **argv) {
             return io::run_qtl(config, argv[2], hashes, start);
         if (command == "edger-ql")
             return io::run_edger_ql(config, argv[2], hashes, start);
+#ifdef RAPIDGLM_DE_TRIAL
+        auto startup = gpu_newton::start_context();
+#endif
         // A tiled run keeps its inputs' fingerprints in the checkpoint directory:
         // a file whose size and modification time are those recorded there is not
         // read again to hash it (each tile task is a process of its own).
@@ -166,8 +263,12 @@ int main(int argc, char **argv) {
                                             : options.family == Family::negative_binomial ? "ql"
                                                                                           : "lr");
         const auto effect_fits = config.get<std::string>("effect_fits", "significant");
-        const auto crt_draw = config.get<std::string>("crt_draw", "hazard");
-        const bool reuse_draws = config.get<bool>("reuse_draws", false);
+        const auto crt_draw =
+            config.get<std::string>("crt_draw", tier2 ? "alias_philox" : "hazard");
+        std::string approx;
+        std::vector<std::size_t> resolved_budgets;
+        bool reuse_draws = false;
+        std::string fit_check_name;
         const bool batch_scoring = config.get<bool>("batch_scoring", true);
         const bool shared_screen = config.get<bool>("shared_screen", false);
         const bool sequential_screen = config.get<bool>("sequential_screen", false);
@@ -339,7 +440,15 @@ int main(int argc, char **argv) {
             o.lfc_shrinkage = shrink == "normal" ? LfcShrinkage::normal : LfcShrinkage::none;
             o.seed = seed;
             o.threads = threads;
+#ifdef RAPIDGLM_DE_TRIAL
+            if (startup.valid())
+                startup.get();
+#endif
+            const auto call_start = std::chrono::steady_clock::now();
             bulk = bulk_de(design, responses, o);
+            bulk_call_seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - call_start)
+                    .count();
             io::bulk_table(out, bulk.genes, o.lfc_shrinkage == LfcShrinkage::normal);
             std::ofstream filter_table(prefix + ".filter.tsv");
             filter_table << "theta\trejections\tfit\n";
@@ -363,7 +472,10 @@ int main(int argc, char **argv) {
             auto guide_table = io::read_table(config.get<std::string>("guides"));
             // With a grid request the listed pairs are optional (positive controls, say).
             const auto pair_table =
-                grid_request && config.get<std::string>("pairs", "").empty()
+#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
+                config.count("confirmation_seed") ||
+#endif
+                        grid_request && config.get<std::string>("pairs", "").empty()
                     ? std::vector<std::vector<std::string>>({{"response", "target", "kind"}})
                     : io::read_table(config.get<std::string>("pairs"));
             require(guide_table[0] == std::vector<std::string>({"id", "target", "non_targeting"}),
@@ -405,11 +517,38 @@ int main(int argc, char **argv) {
             require(mechanism == "crt" || mechanism == "permutations",
                     "invalid resampling mechanism");
             o.crt = mechanism == "crt";
-            require(crt_draw == "thinned" || crt_draw == "direct" || crt_draw == "hazard",
-                    "crt_draw must be thinned/direct/hazard");
-            o.crt_draw = crt_draw == "direct"   ? CrtDraw::direct
-                         : crt_draw == "hazard" ? CrtDraw::hazard
-                                                : CrtDraw::thinned;
+            if (crt_draw == "alias_philox") {
+#ifdef RAPIDGLM_CUDA_TRIAL
+                require(o.crt, "alias_philox requires CRT resampling");
+                require(gpu_trial::crt_mode == gpu_trial::CrtMode::original,
+                        "alias_philox selects the fused kernel, unset RAPIDGLM_GPU_CRT");
+                o.crt_draw = CrtDraw::alias_philox;
+                gpu_trial::philox_hazard = true;
+                if (gpu_trial::mode == gpu_trial::Mode::crt)
+                    gpu_trial::crt_mode = gpu_trial::CrtMode::fused;
+#else
+                throw std::invalid_argument("alias_philox requires a RAPIDGLM_CUDA_TRIAL build");
+#endif
+            } else if (crt_draw == "hazard_philox") {
+#ifdef RAPIDGLM_CUDA_TRIAL
+                require(o.crt, "hazard_philox requires CRT resampling");
+                o.crt_draw = CrtDraw::hazard_philox;
+                gpu_trial::philox_hazard = true;
+                // The original kernel takes precomputed ARS keys. Philox
+                // needs the per-pair seed and test ID in a CUDA tile.
+                if (gpu_trial::mode == gpu_trial::Mode::crt &&
+                    gpu_trial::crt_mode == gpu_trial::CrtMode::original)
+                    gpu_trial::crt_mode = gpu_trial::CrtMode::resident;
+#else
+                throw std::invalid_argument("hazard_philox requires a RAPIDGLM_CUDA_TRIAL build");
+#endif
+            } else {
+                require(crt_draw == "thinned" || crt_draw == "direct" || crt_draw == "hazard",
+                        "crt_draw must be thinned/direct/hazard");
+                o.crt_draw = crt_draw == "direct"   ? CrtDraw::direct
+                             : crt_draw == "hazard" ? CrtDraw::hazard
+                                                    : CrtDraw::thinned;
+            }
             if (o.crt)
                 warn_hazard_fallback();
             auto integration = config.get<std::string>("integration", "union");
@@ -424,17 +563,41 @@ int main(int argc, char **argv) {
             o.resampling.side = side == "left"    ? Side::left
                                 : side == "right" ? Side::right
                                                   : Side::both;
-            auto approx = config.get<std::string>("approximation", "skew_normal");
+            // An explicit fit check or positive confirmation budget requests a fitted tail.
+            const bool empirical = gpu_crt && !config.count("fit_check") &&
+                                   config.get<std::size_t>("confirm_draws", 0) == 0;
+            approx = config.get<std::string>("approximation",
+                                             empirical ? "no_approximation" : "skew_normal");
             require(approx == "skew_normal" || approx == "no_approximation",
                     "invalid approximation");
             o.resampling.approximate = approx == "skew_normal";
-            o.resampling.fit_check = io::fit_check(config);
+            if (gpu_crt) {
+                require(o.crt && !o.nt_controls, "GPU CRT requires CRT with complement controls");
+                o.reuse_draws = false;
+                if (o.resampling.approximate)
+                    o.resampling.fit_check = FitCheck::strict;
+                else {
+                    o.resampling.budgets = {499, 4999999};
+#ifdef RAPIDGLM_CUDA_TRIAL
+                    // Packed hazard preserves the CPU stream and counts on the device.
+                    if (crt_draw == "hazard" && gpu_trial::crt_mode == gpu_trial::CrtMode::original)
+                        gpu_trial::crt_mode = gpu_trial::CrtMode::packed;
+#endif
+                }
+            }
+            if (config.count("fit_check"))
+                o.resampling.fit_check = io::fit_check(config);
+            if (config.count("confirm_draws"))
+                o.resampling.confirm = config.get<std::size_t>("confirm_draws");
+            o.resampling.fit_check = o.effective_fit_check();
+            fit_check_name = o.resampling.fit_check == FitCheck::ks ? "ks" : "strict";
             o.resampling.seed = seed;
             if (auto budgets = config.get_child_optional("budgets")) {
                 o.resampling.budgets.clear();
                 for (auto &v : *budgets)
                     o.resampling.budgets.push_back(v.second.get_value<std::size_t>());
             }
+            resolved_budgets = o.resampling.budgets;
             o.resampling.screen = config.get<double>("screen", o.resampling.screen);
             screen = o.resampling.screen;
             o.resampling.confirm = io::confirm_draws(config, o.resampling);
@@ -460,9 +623,23 @@ int main(int argc, char **argv) {
                                  "sampler_cache_mb, or use checkpoint_dir without tile sizes, "
                                  "which splits the targets into blocks that fit\n";
             };
-            o.reuse_draws = reuse_draws;
+            if (config.count("reuse_draws"))
+                o.reuse_draws = config.get<bool>("reuse_draws");
             o.batch_scoring = batch_scoring;
             o.shared_screen = shared_screen;
+            reuse_draws = o.reuse_by_target();
+#ifdef RAPIDGLM_CUDA_TRIAL
+            if (tier2) {
+                require(o.high_moi && !o.resampling.approximate && !reuse_draws &&
+                            !sequential_screen && !shared_screen && !early_stop_p &&
+                            batch_scoring && o.resampling.side == Side::both && screen == 0.02 &&
+                            resolved_budgets == std::vector<std::size_t>{499, 4999999} &&
+                            crt_draw == "alias_philox" && gpu_trial::crt_tuning.counts,
+                        "gasperini_tier2 requires independent two-sided high-MOI alias_philox "
+                        "device counts, screen 0.02 and budgets [499, 4999999]");
+                gpu_trial::crt_tuning.gasperini_tier2 = true;
+            }
+#endif
             require(null_start == "refine" || null_start == "cold",
                     "null_start must be refine/cold");
             o.null_start = null_start == "cold" ? NullStart::cold : NullStart::refine;
@@ -551,12 +728,29 @@ int main(int argc, char **argv) {
             }
             SceptreResult result;
             const auto checkpoint = config.get<std::string>("checkpoint_dir", "");
-            if (checkpoint.empty()) {
+#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
+            if (config.count("confirmation_seed")) {
+                require(count_matrix && !grid_request && checkpoint.empty(),
+                        "T3 requires explicit pairs and counts");
+                std::size_t excluded = 0;
+                result =
+                    t3::run(config, prefix, design, counts, assignments, guides, qc, o, excluded);
+                failures += excluded;
+                samplers_cached = result.samplers_cached;
+                samplers_rebuilt = result.samplers_rebuilt;
+                null_fits = result.null_fits;
+            } else
+#endif
+                if (checkpoint.empty()) {
                 for (const char *key : {"phase", "tile", "tile_targets", "tile_responses"})
                     io::require(!config.count(key), std::string(key) + " needs checkpoint_dir");
+                const auto call_start = std::chrono::steady_clock::now();
                 result = count_matrix
                              ? sceptre(design, counts, assignments, guides, pairs, qc, o)
                              : sceptre(design, responses, assignments, guides, pairs, qc, o);
+                sceptre_call_seconds =
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - call_start)
+                        .count();
                 samplers_cached = result.samplers_cached;
                 samplers_rebuilt = result.samplers_rebuilt;
                 null_fits = result.null_fits;
@@ -568,11 +762,10 @@ int main(int argc, char **argv) {
                 tiled->directory = checkpoint;
                 tiled->phase = config.get<std::string>("phase", "all");
                 tiled->tile = config.get<std::size_t>("tile", 0);
-                tiled->tile_targets =
-                    config.get<std::size_t>("tile_targets", o.reuse_draws ? 64 : 0);
+                tiled->tile_targets = config.get<std::size_t>("tile_targets", reuse_draws ? 64 : 0);
                 tiled->tile_responses =
-                    config.get<std::size_t>("tile_responses", o.reuse_draws ? 0 : 256);
-                tiled->automatic = !o.reuse_draws && !config.count("tile_targets") &&
+                    config.get<std::size_t>("tile_responses", reuse_draws ? 0 : 256);
+                tiled->automatic = !reuse_draws && !config.count("tile_targets") &&
                                    !config.count("tile_responses");
                 // Inputs and settings that change results; not threads, scheduling,
                 // cache sizes, paths of the output or of the configuration itself.
@@ -594,10 +787,21 @@ int main(int argc, char **argv) {
                         flatten(entry.first, entry.second);
                 // A default that changes results is part of the plan, so that a
                 // checkpoint written under another default is not resumed.
+                if (!config.count("approximation") && !o.resampling.approximate)
+                    parts.push_back("default:approximation=no_approximation");
+                if (!config.count("budgets") && gpu_crt && !o.resampling.approximate)
+                    parts.push_back("default:budgets=499,4999999");
                 if (!config.count("fit_check"))
-                    parts.push_back("default:fit_check=strict");
+                    parts.push_back("default:fit_check=" + fit_check_name);
+                if (!config.count("reuse_draws") && reuse_draws)
+                    parts.push_back("default:reuse_draws=true");
                 if (!config.count("confirm_draws"))
                     parts.push_back("default:confirm_draws=" + std::to_string(confirm));
+#ifdef RAPIDGLM_CUDA_TRIAL
+                // The block reduction uses a different FP64 order from the CPU reference.
+                if (gpu_trial::crt_mode == gpu_trial::CrtMode::fused)
+                    parts.push_back("alias_philox:gpu-fused-v1");
+#endif
                 if (!config.count("stream_keys"))
                     parts.push_back("default:stream_keys=identity");
                 if (!config.count("adjustment_family"))
@@ -607,7 +811,7 @@ int main(int argc, char **argv) {
                 // So are the CRT sampler and hazard's fallback without AES
                 // instructions: tiles drawn with and without them are not merged.
                 if (o.crt && !config.count("crt_draw"))
-                    parts.push_back("default:crt_draw=hazard");
+                    parts.push_back("default:crt_draw=" + crt_draw);
                 if (o.crt && hazard_fallback)
                     parts.push_back("crt_draw_used=thinned");
                 finish_hashes();
@@ -733,6 +937,11 @@ int main(int argc, char **argv) {
         io::quoted(record, version);
         record << ",\n  \"command\": ";
         io::quoted(record, command);
+        if (sceptre_call_seconds >= 0)
+            record << ",\n  \"sceptre_call_seconds\": " << std::setprecision(17)
+                   << sceptre_call_seconds;
+        if (bulk_call_seconds >= 0)
+            record << ",\n  \"bulk_call_seconds\": " << std::setprecision(17) << bulk_call_seconds;
 #ifdef RAPIDGLM_LAPACK_SOLVES
         record << ",\n  \"lapack_solves\": true";
 #else
@@ -742,6 +951,9 @@ int main(int argc, char **argv) {
         io::quoted(record, argv[2]);
         record << ",\n  \"division\": ";
         io::quoted(record, vmath::division_name());
+#ifdef RAPIDGLM_CUDA_TRIAL
+        gpu_trial::write_record(record);
+#endif
         record << ",\n  \"parameters\": ";
         record << config_text;
         if (command == "bulk-de") {
@@ -801,7 +1013,13 @@ int main(int argc, char **argv) {
             record << ",\n  \"effect_fits\": ";
             io::quoted(record, effect_fits);
             record << ",\n  \"fit_check\": ";
-            io::quoted(record, config.get<std::string>("fit_check", "strict"));
+            io::quoted(record, fit_check_name);
+            record << ",\n  \"approximation\": ";
+            io::quoted(record, approx);
+            record << ",\n  \"budgets\": [";
+            for (std::size_t i = 0; i < resolved_budgets.size(); ++i)
+                record << (i ? ", " : "") << resolved_budgets[i];
+            record << "]";
             record << ",\n  \"confirm_draws\": " << confirm;
             record << ",\n  \"crt_draw\": ";
             io::quoted(record, crt_draw);
@@ -850,7 +1068,9 @@ int main(int argc, char **argv) {
                        << tiled->computed_seconds << ", \"tile_targets\": " << tiled->tile_targets
                        << ", \"tile_responses\": " << tiled->tile_responses << "}";
             record << ",\n  \"resampling_policy\": "
-                   << (screen > 0 ? "\"empirical_screen\"" : "\"rapidglm\"")
+                   << (tier2        ? "\"gasperini_tier2\""
+                       : screen > 0 ? "\"empirical_screen\""
+                                    : "\"rapidglm\"")
                    << ",\n  \"screen\": " << screen;
         }
         if (tested) {

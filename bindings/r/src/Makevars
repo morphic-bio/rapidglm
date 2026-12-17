@@ -2,3 +2,11 @@ CXX_STD = CXX17
 PKG_CPPFLAGS = -DRAPIDGLM_R_LAPACK -I../inst/include
 PKG_CXXFLAGS = $(SHLIB_OPENMP_CXXFLAGS)
 PKG_LIBS = $(SHLIB_OPENMP_CXXFLAGS) $(LAPACK_LIBS) $(BLAS_LIBS) $(FLIBS)
+# R stops inferring the object list when it sees any OBJECTS assignment.
+OBJECTS = c_layer.o cpp11.o fit.o special.o
+ifeq ($(strip $(RAPIDGLM_C_LIBRARY)),)
+OBJECTS += c_api.o
+else
+# Link an externally built C API (e.g. with CUDA) instead of embedding c_api.o.
+PKG_LIBS += "$(RAPIDGLM_C_LIBRARY)" -Wl,-rpath,"$(dir $(RAPIDGLM_C_LIBRARY))"
+endif

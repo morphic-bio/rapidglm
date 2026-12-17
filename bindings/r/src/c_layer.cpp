@@ -50,6 +50,9 @@ bool has(const cpp11::list &o, const char *name) {
 double number(const cpp11::list &o, const char *name) {
     return cpp11::as_cpp<double>(o[name]);
 }
+int device(const cpp11::list &o) {
+    return has(o, "device") ? static_cast<int>(number(o, "device")) : RAPIDGLM_DEVICE_CPU;
+}
 cpp11::writable::list table(rapidglm_table *t) {
     using namespace cpp11::literals;
     const size_t rows = rapidglm_table_rows(t);
@@ -154,6 +157,9 @@ run_sceptre(const cpp11::doubles_matrix<> &design, const cpp11::integers &yp,
     integer("adjustment_family", s.family);
     integer("null_start", s.null_start);
     integer("batch_scoring", s.batch_scoring);
+    int device = RAPIDGLM_DEVICE_CPU, tier2 = 0;
+    integer("device", device);
+    integer("gasperini_tier2", tier2);
     real("screen", s.screen);
     real("alpha", s.alpha);
     real("lower_quantile", s.lower_quantile);
@@ -194,21 +200,21 @@ run_sceptre(const cpp11::doubles_matrix<> &design, const cpp11::integers &yp,
     std::vector<size_t> responses(pair_responses.begin(), pair_responses.end());
     rapidglm_table *t = nullptr;
     if (!grid) {
-        check(rapidglm_sceptre(&d.view, &y.view, &g.view, static_cast<size_t>(n_guides),
-                               ids.pointers.data(), targets.pointers.data(), nt.data(),
-                               responses.size(), responses.data(), pair_target.pointers.data(),
-                               kinds.data(), &s, &t));
+        check(rapidglm_sceptre_ex(&d.view, &y.view, &g.view, static_cast<size_t>(n_guides),
+                                  ids.pointers.data(), targets.pointers.data(), nt.data(),
+                                  responses.size(), responses.data(), pair_target.pointers.data(),
+                                  kinds.data(), &s, device, tier2, &t));
         return table(t);
     }
     const Texts discovery(grid->discovery_targets), negative(grid->negative_targets);
     std::vector<size_t> grid_responses(grid->responses.begin(), grid->responses.end());
     rapidglm_table *tally = nullptr;
-    check(rapidglm_sceptre_grid(
+    check(rapidglm_sceptre_grid_ex(
         &d.view, &y.view, &g.view, static_cast<size_t>(n_guides), ids.pointers.data(),
         targets.pointers.data(), nt.data(), discovery.values.size(), discovery.pointers.data(),
         negative.values.size(), negative.pointers.data(), grid_responses.size(),
         grid_responses.data(), responses.size(), responses.data(), pair_target.pointers.data(),
-        kinds.data(), &s, &t, &tally));
+        kinds.data(), &s, device, tier2, &t, &tally));
     return cpp11::writable::list({"result"_nm = table(t), "tally"_nm = table(tally)});
 }
 } // namespace
@@ -274,7 +280,7 @@ run_sceptre(const cpp11::doubles_matrix<> &design, const cpp11::integers &yp,
     if (has(o, "seed"))
         b.seed = static_cast<uint64_t>(number(o, "seed"));
     rapidglm_table *t = nullptr;
-    check(rapidglm_bulk_de(&d.view, &y.view, &b, &t));
+    check(rapidglm_bulk_de_ex(&d.view, &y.view, &b, device(o), &t));
     return table(t);
 }
 
@@ -329,7 +335,7 @@ run_sceptre(const cpp11::doubles_matrix<> &design, const cpp11::integers &yp,
     real("dispersion", q.dispersion);
     real("prior_count", q.prior_count);
     rapidglm_table *t = nullptr;
-    check(rapidglm_edger_ql(&d.view, &y.view, &q, &t));
+    check(rapidglm_edger_ql_ex(&d.view, &y.view, &q, device(o), &t));
     return table(t);
 }
 
@@ -479,7 +485,8 @@ rapidglm_qtl_(cpp11::doubles phenotypes, int samples, cpp11::strings phenotype_i
     if (library_sizes.size() != 0 && static_cast<size_t>(library_sizes.size()) != n)
         cpp11::stop("library_sizes needs one size per sample");
     rapidglm_table *t = nullptr, *pairs = nullptr;
-    check(rapidglm_qtl(&p, &g, covariates.ncol() ? &z.view : nullptr,
-                       library_sizes.size() ? REAL(library_sizes) : nullptr, &q, &t, &pairs));
+    check(rapidglm_qtl_ex(&p, &g, covariates.ncol() ? &z.view : nullptr,
+                          library_sizes.size() ? REAL(library_sizes) : nullptr, &q, device(o), &t,
+                          &pairs));
     return cpp11::writable::list({"result"_nm = table(t), "nominal"_nm = table(pairs)});
 }

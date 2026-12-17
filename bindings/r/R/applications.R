@@ -29,7 +29,9 @@ as_observations <- function(m) {
 as_frame <- function(result, row_names = NULL) {
   frame <- as.data.frame(result$columns, stringsAsFactors = FALSE, check.names = FALSE)
   if (!is.null(row_names)) rownames(frame) <- row_names
-  attr(frame, "run") <- c(result$scalars, result$vectors)
+  run <- c(result$scalars, result$vectors)
+  if (!is.null(run$device_used)) run$device_used <- c("cpu", "cuda")[run$device_used + 1]
+  attr(frame, "run") <- run
   frame
 }
 
@@ -48,6 +50,8 @@ as_frame <- function(result, row_names = NULL) {
 #' @return A data frame per gene (baseMean, log2FoldChange, lfcSE, stat,
 #'   pvalue, padj, dispersions, Cook's distances, ...) with run-level values
 #'   (size factors, prior variances) in `attr(, "run")`.
+#' @param device "cpu" (default), "cuda" or "auto" with CPU fallback.
+#'   CUDA accelerates gene-wise and MAP dispersion searches with binary designs.
 bulk_de <- function(counts, design, col_data = NULL, coefficient = NULL, contrast = NULL,
                     coefficients = NULL, test = c("wald", "lrt"),
                     size_factors = c("ratio", "poscounts"), size_factor_values = NULL,
@@ -55,7 +59,8 @@ bulk_de <- function(counts, design, col_data = NULL, coefficient = NULL, contras
                     alpha = 0.1, cooks_filter = TRUE, legacy_cooks = TRUE, independent_filtering = TRUE,
                     min_replicates_for_replace = 7, min_mean = 0.5, outlier_sd = 2,
                     cooks_cutoff = 0, keep_minimum_start = TRUE, min_dispersion = 1e-8,
-                    max_dispersion = 0, seed = 1, threads = 1, division = NULL) {
+                    max_dispersion = 0, seed = 1, threads = 1, division = NULL,
+                    device = c("cpu", "cuda", "auto")) {
   .division_previous <- .division_set(division)
   on.exit(.division_restore(.division_previous), add = TRUE)
   y <- as_observations(counts)
@@ -73,7 +78,8 @@ bulk_de <- function(counts, design, col_data = NULL, coefficient = NULL, contras
       stop("coefficient must be a 1-based design column", call. = FALSE)
     as.integer(k)
   }
-  o <- list(lrt = choice(match.arg(test), c(wald = 0, lrt = 1), "test"),
+  o <- list(device = choice(match.arg(device), c(cpu = 0, cuda = 1, auto = 2), "device"),
+            lrt = choice(match.arg(test), c(wald = 0, lrt = 1), "test"),
             size_factor_method = choice(match.arg(size_factors), c(ratio = 0, poscounts = 1), "size_factors"),
             trend = choice(match.arg(trend), c(parametric = 0, local = 1, mean = 2), "trend"),
             lfc_shrinkage = choice(match.arg(lfc_shrink), c(none = 0, normal = 1), "lfc_shrink"),
@@ -129,10 +135,13 @@ bulk_de <- function(counts, design, col_data = NULL, coefficient = NULL, contras
 #' @return A data frame per gene (AveLogCPM, logFC, F, PValue, FDR,
 #'   quasi-dispersions, ...) with run-level values (dispersion, prior df, library
 #'   sizes and factors) in `attr(, "run")`.
+#' @param device "cpu" (default), "cuda" or "auto" with CPU fallback.
+#'   CUDA accelerates TMM normalization.
 edger_ql <- function(counts, design, col_data = NULL, coefficient = NULL, contrast = NULL,
                      coefficients = NULL, filter = TRUE, min_count = 10, min_total_count = 15,
                      large_n = 10, min_prop = 0.7, normalization = c("tmm", "none"),
-                     norm_factors = NULL, dispersion = NULL, prior_count = 0.125, threads = 1, division = NULL) {
+                     norm_factors = NULL, dispersion = NULL, prior_count = 0.125, threads = 1, division = NULL,
+                     device = c("cpu", "cuda", "auto")) {
   .division_previous <- .division_set(division)
   on.exit(.division_restore(.division_previous), add = TRUE)
   y <- as_observations(counts)
@@ -150,7 +159,8 @@ edger_ql <- function(counts, design, col_data = NULL, coefficient = NULL, contra
       stop("coefficient must be a 1-based design column", call. = FALSE)
     as.integer(k)
   }
-  o <- list(filter = as.numeric(filter), min_count = min_count, min_total_count = min_total_count,
+  o <- list(device = choice(match.arg(device), c(cpu = 0, cuda = 1, auto = 2), "device"),
+            filter = as.numeric(filter), min_count = min_count, min_total_count = min_total_count,
             large_n = large_n, min_prop = min_prop,
             tmm = choice(match.arg(normalization), c(tmm = 1, none = 0), "normalization"),
             prior_count = prior_count, threads = threads)
@@ -199,17 +209,16 @@ edger_ql <- function(counts, design, col_data = NULL, coefficient = NULL, contra
 #'   default of releases before 1.6.0) and "direct" (one uniform per cell) can be asked for.
 #'   All three draw the same law from different random streams, so their p-values differ
 #'   within Monte Carlo error. `attr(, "run")$crt_draw_used` names the sampler used.
-#' @param fit_check acceptance of the skew-normal fit: "strict" (default) also checks the
-#'   tail where the statistic lies and confirms small p-values on `confirm_draws` draws;
-#'   "ks" is the check of releases before 1.0.0.
+#'   CUDA builds also offer "alias_philox" and "hazard_philox" on both devices.
+#' @param fit_check The CPU default uses "ks" with shared target draws where supported
+#'   and no confirmation. "strict" checks the tail using independent draws and
+#'   confirms small p-values. Positive `confirm_draws` selects "strict" if omitted.
 #' @param confirm_draws draws on which a skew-normal p-value too small for the last budget
 #'   to check is confirmed (strict check only). Default: ten times the last budget, 199,999
 #'   for the default budgets; 0 turns it off.
-#' @param stream_keys what a pair's random stream is keyed by. "identity" (default): the
-#'   seed, the response and the target (the guide for a per-guide test), so a pair's record
-#'   is the same wherever it is listed and with whatever other pairs; a pair may then be
-#'   listed once within a kind. "position": the pair's place in the list (releases before
-#'   1.3.0).
+#' @param stream_keys With "identity", shared draws depend on the seed and target
+#'   (guide for a per-guide test). Independent streams also use the response ID.
+#'   With "position", the position of the target or pair determines the stream.
 #' @param response_ids with identity keys, one ID per response (distinct strings that stay
 #'   with the response, such as gene names) to identify the responses by; `NULL`: their
 #'   positions in `responses`.
@@ -233,9 +242,14 @@ edger_ql <- function(counts, design, col_data = NULL, coefficient = NULL, contra
 #' @param .grid for `sceptre_grid()`.
 #' @return A data frame per pair (`adjusted_p` is `NA` for a pair outside its adjustment
 #'   family) with run-level values in `attr(, "run")`: retained_cells, the rejection counts,
-#'   null_fits (null models fitted), crt_draw_used, null_start_used, null_refined,
+#'   device_used, gpu_draws, gpu_counted_pairs, null_fits (null models fitted),
+#'   crt_draw_used, null_start_used, null_refined,
 #'   null_cold_refits and, by kind, pairs_listed_<kind>,
 #'   pairs_passing_qc_<kind> and family_size_<kind> (the size of the adjustment family).
+#' @param device "cpu" (default), "cuda" for high-MOI batched CRT with complement
+#'   controls, or "auto" to allow CPU fallback. CUDA defaults to independent
+#'   empirical draws unless fitted tails are requested.
+#' @param gasperini_tier2 Use the CLI's adaptive empirical GPU schedule with alias_philox.
 sceptre <- function(responses, assignments, design, guides, pairs, cell_data = NULL,
                     moi = c("low", "high"), control_group = NULL, resampling_mechanism = NULL,
                     integration = c("union", "singleton", "bonferroni"),
@@ -243,7 +257,8 @@ sceptre <- function(responses, assignments, design, guides, pairs, cell_data = N
                     approximation = c("skew_normal", "no_approximation"), budgets = NULL,
                     screen = 0.02, null_model = c("sceptre", "direct"),
                     effect_fits = c("significant", "all", "none"),
-                    crt_draw = c("hazard", "thinned", "direct"), fit_check = c("strict", "ks"),
+                    crt_draw = c("hazard", "thinned", "direct", "alias_philox", "hazard_philox"),
+                    fit_check = NULL,
                     confirm_draws = NULL,
                     cell_qc = TRUE, assignment_qc = TRUE, min_nonzero = 7, alpha = 0.1,
                     qc_lower = 0.01, qc_upper = 0.99, max_mito = 0.2, adjustment = c("BH", "bonferroni"),
@@ -251,7 +266,8 @@ sceptre <- function(responses, assignments, design, guides, pairs, cell_data = N
                     stream_keys = c("identity", "position"), response_ids = NULL,
                     adjustment_family = c("tested", "listed"), family_size = NULL,
                     null_start = c("refine", "cold"), batch_scoring = TRUE,
-                    .grid = NULL, division = NULL) {
+                    .grid = NULL, division = NULL, device = c("cpu", "cuda", "auto"),
+                    gasperini_tier2 = FALSE) {
   .division_previous <- .division_set(division)
   on.exit(.division_restore(.division_previous), add = TRUE)
   y <- as_observations(responses)
@@ -265,15 +281,20 @@ sceptre <- function(responses, assignments, design, guides, pairs, cell_data = N
   if (is.character(response)) response <- match(response, colnames(y))
   if (anyNA(response)) stop("unknown response in pairs", call. = FALSE)
   moi <- match.arg(moi)
+  if (missing(crt_draw) && gasperini_tier2) crt_draw <- "alias_philox"
+  approximate <- if (missing(approximation)) -1 else
+    choice(match.arg(approximation), c(skew_normal = 1, no_approximation = 0), "approximation")
   o <- list(high_moi = as.numeric(moi == "high"),
+            device = choice(match.arg(device), c(cpu = 0, cuda = 1, auto = 2), "device"),
+            gasperini_tier2 = as.numeric(gasperini_tier2),
             family = choice(match.arg(family), c(poisson = 1, nb = 3), "family"),
             null_model = choice(match.arg(null_model), c(sceptre = 0, direct = 1), "null_model"),
             integration = choice(match.arg(integration), c(union = 0, singleton = 1, bonferroni = 2), "integration"),
             side = choice(match.arg(side), c(both = 0, left = 1, right = 2), "side"),
-            approximate = choice(match.arg(approximation), c(skew_normal = 1, no_approximation = 0), "approximation"),
+            approximate = approximate,
             effect_fits = choice(match.arg(effect_fits), c(significant = 0, all = 1, none = 2), "effect_fits"),
-            crt_draw = choice(match.arg(crt_draw), c(thinned = 0, direct = 1, hazard = 2), "crt_draw"),
-            fit_check = choice(match.arg(fit_check), c(strict = 0, ks = 1), "fit_check"),
+            crt_draw = choice(match.arg(crt_draw),
+                              c(thinned = 0, direct = 1, hazard = 2, alias_philox = 3, hazard_philox = 4), "crt_draw"),
             bonferroni = choice(match.arg(adjustment), c(BH = 0, bonferroni = 1), "adjustment"),
             stream_keys = choice(match.arg(stream_keys), c(identity = 0, position = 1), "stream_keys"),
             adjustment_family = choice(match.arg(adjustment_family), c(tested = 0, listed = 1),
@@ -283,6 +304,8 @@ sceptre <- function(responses, assignments, design, guides, pairs, cell_data = N
             min_nonzero = min_nonzero, alpha = alpha, lower_quantile = qc_lower,
             upper_quantile = qc_upper, max_mito = max_mito, seed = seed, threads = threads,
             batch_scoring = as.numeric(batch_scoring))
+  if (!is.null(fit_check))
+    o$fit_check <- choice(match.arg(fit_check, c("ks", "strict")), c(strict = 0, ks = 1), "fit_check")
   if (!is.null(confirm_draws)) o$confirm_draws <- confirm_draws
   if (!is.null(control_group))
     o$nt_controls <- choice(control_group, c(complement = 0, nt_cells = 1), "control_group")
@@ -330,7 +353,7 @@ sceptre <- function(responses, assignments, design, guides, pairs, cell_data = N
   }
   frame <- as_frame(r)
   run <- attr(frame, "run")
-  run$crt_draw_used <- c("thinned", "direct", "hazard")[run$crt_draw_used + 1]
+  run$crt_draw_used <- c("thinned", "direct", "hazard", "alias_philox", "hazard_philox")[run$crt_draw_used + 1]
   if (!is.null(run$null_start_used)) run$null_start_used <- c("refine", "cold")[run$null_start_used + 1]
   attr(frame, "run") <- run
   frame$kind <- names(kinds)[frame$kind + 1]
@@ -427,6 +450,8 @@ sceptre_grid <- function(responses, assignments, design, guides, discovery_targe
 #'   made). With `nominal = TRUE`, `attr(, "nominal")` is a data frame with the columns of
 #'   `PREFIX.nominal.tsv`: phenotype_id, variant, position, distance, statistic, p_value,
 #'   estimate, standard_error.
+#' @param device "cpu" (default), "cuda" or "auto" with CPU fallback.
+#'   CUDA accelerates Gaussian and NB permutations.
 qtl <- function(phenotypes, phenotype_info, genotypes, variant_info, covariates = NULL,
                 library_sizes = NULL, family = c("nb", "poisson", "gaussian"), window = 1e6,
                 permutations = 1000, min_maf = 0, nominal = FALSE, seed = 1, threads = 1,
@@ -434,7 +459,8 @@ qtl <- function(phenotypes, phenotype_info, genotypes, variant_info, covariates 
                 permutation_fits = c("lockstep", "separate"),
                 dispersion = c("ml", "moment", "fixed"), theta = 10, tolerance = 1e-9,
                 ridge = 0, max_iterations = 100, robust = FALSE, cox_reid = FALSE,
-                division = NULL) {
+                division = NULL,
+                device = c("cpu", "cuda", "auto")) {
   .division_previous <- .division_set(division)
   on.exit(.division_restore(.division_previous), add = TRUE)
   y <- as.matrix(phenotypes)
@@ -465,7 +491,8 @@ qtl <- function(phenotypes, phenotype_info, genotypes, variant_info, covariates 
   if (!is.null(library_sizes) && length(library_sizes) != samples)
     stop("library_sizes needs one size per sample", call. = FALSE)
   alleles <- function(k) if (is.null(vars[[k]])) character() else as.character(vars[[k]])
-  o <- list(family = choice(match.arg(family), c(gaussian = 0, poisson = 1, nb = 3), "family"),
+  o <- list(device = choice(match.arg(device), c(cpu = 0, cuda = 1, auto = 2), "device"),
+            family = choice(match.arg(family), c(gaussian = 0, poisson = 1, nb = 3), "family"),
             dispersion = choice(match.arg(dispersion), c(ml = 0, moment = 1, fixed = 2), "dispersion"),
             permutation_precision = choice(match.arg(permutation_precision), c(single = 0, double = 1),
                                            "permutation_precision"),

@@ -1,19 +1,74 @@
 # RapidGLM
 
-A fast and portable library for count regression. RapidGLM is an MIT-licensed
-C++17/OpenMP engine for Gaussian, Poisson, binomial and negative binomial
-generalized linear models. It fits many responses that share a design, with
-Wald, likelihood ratio, score and quasi-likelihood tests and deterministic
-permutation or conditional-randomization calibration. Results are identical at
-any thread count.
+RapidGLM is an MIT-licensed C++17 library for Gaussian, Poisson, binomial and
+negative binomial regression. It fits many responses that share a design and
+supports Wald, likelihood ratio, score and quasi-likelihood tests, permutations
+and conditional randomization. CPU builds use OpenMP. The optional CUDA build
+accelerates selected workflows through the CLI, C, Python and R.
+
+## The Gasperini CRISPR screen in 23 minutes
+
+**RapidGLM finished in 23 min 24 s on one GeForce RTX 4080. R SCEPTRE took
+48 h 14 min on the same eight CPU cores, a 124× speedup.** The high-MOI screen
+comprised 207,324 cells and 28,015,498 listed gene–target pairs, including
+controls. Of these, 27,244,188 discovery pairs passed quality control.
+
+| Workflow | GPU | Wall time | Speedup vs R SCEPTRE | Discoveries |
+| --- | --- | ---: | ---: | ---: |
+| R SCEPTRE 0.99.0, eight workers | — | 48 h 14 min | 1× | 4,628 |
+| RapidGLM, fitted tail with confirmation | RTX 4060 (8 GB) | 60 min 51 s | 48× | 3,814 |
+| RapidGLM, fitted tail with confirmation | RTX 4080 | 23 min 24 s | **124×** | 3,814 |
+| RapidGLM, adaptive empirical counts | RTX 4060 (8 GB) | 59 min 25 s | 49× | 4,336 |
+| RapidGLM, adaptive empirical counts | RTX 4080 | 22 min 3 s | 131× | 4,336 |
+| RapidGLM, adaptive empirical counts | RTX 6000 Ada | 13 min 55 s | 208× | 4,336 |
+
+Each row is one whole-screen run from process start through output. All speedups
+use the same R SCEPTRE baseline. Only the 124× comparison used the same eight
+performance cores on the same workstation. The other runs used different cores
+or hosts. The adaptive benchmark counts draws directly, spends more draws near
+the discovery threshold, fits effects on the GPU and writes a compact table.
+The methods use different tail rules, so discovery counts at 10% FDR differ.
+
+In a separate **32-core CPU** comparison, RapidGLM with shared draws and a
+KS check took 50 minutes versus 11.6 hours for R SCEPTRE (**13.8× faster**).
+Peak memory fell from 301.9 GiB to 38.8 GiB, a **7.8-fold reduction**.
+
+[Benchmark settings and agreement](docs/GPU_CRT.md) ·
+[Adaptive whole-screen benchmark](benchmarks/gpu_newton/adaptive_projection/README.md)
+
+## Try CUDA from source
+
+CUDA support is on `main`. The 1.7.0 release predates it. For a Linux workstation
+with the [CPU build dependencies](#building) and CUDA Toolkit 12, this example
+targets the three GPUs above. Use the architecture appropriate for your GPU.
+
+```sh
+cmake -S . -B build-gpu -DCMAKE_BUILD_TYPE=Release \
+  -DRAPIDGLM_CUDA_C_API=ON -DRAPIDGLM_NEWTON_TRIAL=ON -DCMAKE_CUDA_ARCHITECTURES=89
+cmake --build build-gpu -j4 --target rapidglm_cli rapidglm_c rapidglm_gpu_de
+export RAPIDGLM_C_LIBRARY="$PWD/build-gpu/librapidglm_c.so"
+export PYTHONPATH="$PWD/bindings/python${PYTHONPATH:+:$PYTHONPATH}"
+python3 -c 'import rapidglm; print(rapidglm.cuda_available())'
+```
+
+Pass `device="cuda"` in Python or R to require GPU execution. R users should
+set `RAPIDGLM_C_LIBRARY` before installing the package. The GPU SCEPTRE workflow
+defaults to empirical counting. Select the [fitted-tail settings](docs/GPU_CRT.md)
+to reproduce the 124× comparison.
+
+- [High-MOI SCEPTRE in Python and R](docs/GPU_SCEPTRE_C_API.md)
+- [Gaussian and NB cis-QTL, DESeq2 dispersion and edgeR TMM](docs/GPU_APPLICATION_C_API.md)
+- [Performance through the CLI, Python and R on three GPUs](docs/GPU_THREE_CARD_BINDINGS.md)
+- [C API and per-call device selection](docs/C_API.md#sceptre-device-selection-c-api-version-7)
+
+## Applications and interfaces
 
 Applications are built from published methods and documentation; GPL reference
 implementations are run only through their public interfaces:
 - **bulk differential expression** following the DESeq2 procedure (`bulk_de`);
 - **perturbation-screen analysis** following the SCEPTRE method (`sceptre`), for
   a list of pairs or for every pair of named targets and responses
-  (`sceptre_grid`). A pair's result depends only on the seed, its response and
-  its target, not on what else is tested or in what order;
+  (`sceptre_grid`), with identity-keyed resampling streams;
 - **quasi-likelihood differential expression** following edgeR 4 (`edger_ql`);
 - **cis-QTL mapping** with Gaussian, Poisson and NB score tests (`cis_qtl`).
 
@@ -23,7 +78,13 @@ One library serves several interfaces:
 - Python and R packages (every analysis, including `qtl`, is reached from each);
 - an inference back end for PyDESeq2.
 
-## Benchmarks
+## Earlier CPU benchmarks
+
+**CPU default on main.** The CLI, C++, C, R and Python interfaces
+use shared draws per target and a KS check without extra confirmation where
+sharing is supported. This approximates SCEPTRE staging. Use `fit_check="strict"`
+to reproduce the previous independent-draw default with confirmation. The
+[CLI guide](docs/CLI.md) explains how the settings affect tail probabilities.
 
 The current released version is **1.7.0**. With its default options, its results are those of 1.6.0. 1.6.1 added cis-QTL mapping to the C interface and the R and Python packages, and the CRT-steps benchmark program. 1.7.0 adds shared permutations at low MOI through `reuse_draws`. The tables below report the completed 1.6.0 measurements.
 
@@ -31,7 +92,7 @@ RapidGLM **1.6.0** measurements on development tag `v1.6.0-dev.2` (`4505ef6afaa0
 
 One AMD Threadripper PRO 5965WX workstation (Zen 3). Timed work uses one thread per physical core on CPUs 6-21, with SMT siblings 30-45 idle; one thread uses CPU 6, eight use 6-13, twelve use 6-17. Drivers and untimed checks use CPUs 0-5. Exclusive Slurm allocation; schedutil governor, boost enabled and SMT enabled, unchanged. Each timed command starts after two ten-second quiet samples. More than 5% other CPU activity on selected cores or any sibling invalidates the command. Host load, other-user processes and vLLM CPU use are retained per command. From the resumed bulk stage on 2026-11-03, a user-authorized runtime service cpuset confines vLLM to CPUs 0-5,22-29,46-47; the reservation receipt records its application and restoration. Earlier accepted measurements retain their original guarded host conditions.
 
-The table gives wall seconds at one / eight threads through the R interface. Jaccard is discovery overlap at FDR 0.1. SCEPTRE comparisons use matched skew-normal acceptance (`fit_check: "ks"`); the stricter default is reported separately. API timings exclude input loading; CLI measurements are in the benchmark report.
+The table gives wall seconds at one / eight threads through the R interface. Jaccard is discovery overlap at FDR 0.1. SCEPTRE comparisons use matched skew-normal acceptance (`fit_check: "ks"`); the strict option was the default in those releases and is reported separately. API timings exclude input loading; CLI measurements are in the benchmark report.
 
 | Analysis | Reference (1 / 8) | RapidGLM R (1 / 8) | Speedup | Jaccard |
 | --- | --- | --- | --- | --- |

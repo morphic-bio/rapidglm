@@ -282,7 +282,17 @@ inline int run_qtl(const Tree &config, const std::string &config_path, Hashes &h
                       genotype_prefix + ".fam", covariate_path, library_path})
         if (!path.empty())
             hashes[path] = file_sha1(path);
+#ifdef RAPIDGLM_CUDA_TRIAL
+    if (gpu_trial::mode == gpu_trial::Mode::gaussian)
+        require(
+            detail::qtl_projected_permutations(o.model) && o.permutations > 0 &&
+                o.permutation_precision == PermutationPrecision::single_precision,
+            "GPU gaussian requires unweighted projected Gaussian permutations in single precision");
+#endif
+    const auto call_start = std::chrono::steady_clock::now();
     const auto result = cis_qtl(x, responses, genotypes, bed.phenotypes, o);
+    const double call_seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - call_start).count();
     {
         std::ofstream out(output + ".cis.tsv");
         require(out.good(), "cannot open QTL cis.tsv output");
@@ -344,6 +354,9 @@ inline int run_qtl(const Tree &config, const std::string &config_path, Hashes &h
     quoted(record, config_path);
     record << ",\n  \"division\": ";
     quoted(record, vmath::division_name());
+#ifdef RAPIDGLM_CUDA_TRIAL
+    gpu_trial::write_record(record);
+#endif
     record << ", \"samples\": " << n << ", \"phenotypes\": " << bed.phenotypes.size()
            << ", \"phenotypes_tested\": " << tested << ", \"variants\": " << genotypes.variants
            << ", \"covariates\": " << x.cols - 1 << ", \"window\": " << o.window
@@ -371,7 +384,9 @@ inline int run_qtl(const Tree &config, const std::string &config_path, Hashes &h
         quoted(record, sha);
         first = false;
     }
-    record << "}, \"wall_seconds\": ";
+    record << "}, \"qtl_call_seconds\": ";
+    value(record, call_seconds);
+    record << ", \"wall_seconds\": ";
     value(record, seconds);
     record << "}\n";
     record.close();

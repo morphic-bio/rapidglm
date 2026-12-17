@@ -14,6 +14,8 @@ to the C++ calls (`tests/test_c_api.cpp`).
 | `rapidglm_edger_ql` | `edger_ql` | `edger-ql` |
 | `rapidglm_sceptre` | `sceptre` | `sceptre` |
 | `rapidglm_sceptre_grid` | `sceptre_grid` | `sceptre` with `targets` |
+| `rapidglm_sceptre_ex`, `rapidglm_sceptre_grid_ex` | [GPU SCEPTRE](GPU_SCEPTRE_C_API.md) | `sceptre` |
+| `rapidglm_qtl_ex`, `rapidglm_bulk_de_ex`, `rapidglm_edger_ql_ex` | [CUDA application stages](GPU_APPLICATION_C_API.md) | `qtl`, `bulk-de`, `edger-ql` |
 | `rapidglm_scan` | `score_scan` | `scan` |
 | `rapidglm_qtl` | `cis_qtl` | `qtl` |
 | `rapidglm_log_array`, `rapidglm_log1p_array`, `rapidglm_exp_array`, `rapidglm_lgamma_array`, `rapidglm_digamma_array`, `rapidglm_trigamma_array` | `vmath::log_array`, ... (`include/rapidglm/vmath.hpp`) | |
@@ -97,6 +99,47 @@ tally of the pairs that fail pair QC by target and kind.
 scores each response's pairs together, with the records of scoring them one by
 one (0). A caller built against an earlier header gets the defaults of both.
 
+## QTL and bulk DE device selection (C API version 8)
+
+`rapidglm_qtl_ex`, `rapidglm_bulk_de_ex` and `rapidglm_edger_ql_ex` take
+one extra `int device` immediately before the output pointers. Use
+`RAPIDGLM_DEVICE_CPU`, `RAPIDGLM_DEVICE_CUDA` or `RAPIDGLM_DEVICE_AUTO`.
+The original functions select CPU. Options, outputs and table ownership
+follow the original interface.
+
+```c
+rapidglm_bulk_options options;
+rapidglm_bulk_options_init(&options);
+options.threads = 8;
+rapidglm_table *result = NULL;
+int status = rapidglm_bulk_de_ex(&design, &counts, &options, RAPIDGLM_DEVICE_AUTO, &result);
+if (status == RAPIDGLM_OK) {
+    double device = rapidglm_table_scalar(result, "device_used");
+    /* Inspect gpu_gene_searches and gpu_map_searches when device == RAPIDGLM_DEVICE_CUDA. */
+    rapidglm_table_free(result);
+}
+```
+
+`AUTO` selects CPU for unsupported configurations or when CUDA is unavailable.
+`CUDA` returns an error in those cases. The selected backend is recorded in
+`device_used` on the primary table. The CUDA build also records counts of
+GPU operations and CPU retries. See the [application guide](GPU_APPLICATION_C_API.md)
+for eligible inputs, counters, Python and R examples.
+
+## SCEPTRE device selection (C API version 7)
+
+The SCEPTRE `_ex` functions take the same inputs and output pointers as the original
+functions, with two additional integers immediately before the output pointers.
+The first selects `RAPIDGLM_DEVICE_CPU`, `RAPIDGLM_DEVICE_CUDA` or
+`RAPIDGLM_DEVICE_AUTO`. The second enables the Gasperini Tier 2 preset when 1.
+Use 0 for other datasets. With the existing options initializer,
+`approximate` is 1. Set it to `RAPIDGLM_APPROXIMATE_AUTO` to follow the
+Python and R defaults or 0 to require empirical counting on either device.
+Use `rapidglm_cuda_available()` to check the loaded library and visible device,
+then inspect `device_used` and `gpu_draws` on the result.
+The [build and usage guide](GPU_SCEPTRE_C_API.md) covers eligibility,
+memory use and per-call counters.
+
 ## Cis-QTL mapping (`rapidglm_qtl`, since 1.6.1)
 
 `rapidglm_qtl` runs the analysis of `rapidglm qtl` ([CLI.md](CLI.md#cis-qtl-mapping-qtl))
@@ -140,8 +183,8 @@ the CLI's for the same inputs.
 
 - **Python** ([bindings/python](../bindings/python)) loads the library with
   `ctypes`; nothing is compiled.
-- **R** ([bindings/r](../bindings/r)) compiles `src/c_api.cpp` (and the
-  `src/qtl_run.hpp` it includes) into the package behind a `cpp11` shim.
+- **R** ([bindings/r](../bindings/r)) embeds the CPU C API by default.
+  Set `RAPIDGLM_C_LIBRARY` at package installation to link the shared library.
 - **Rust** ([bindings/rust](../bindings/rust)) declares the functions in an
   `extern "C"` block (`src/ffi.rs`), links `librapidglm_c` from
   `RAPIDGLM_LIB_DIR` in `build.rs`, and wraps result tables in a type that frees
@@ -166,6 +209,11 @@ the CLI's for the same inputs.
   (`bindings/r/tests/special.R`) layers reproduce the C++ values of RapidGLM's
   functions in `tests/fixtures/vmath_known_values.tsv` bit for bit.
 
+C API feature version 8 adds `rapidglm_qtl_ex`, `rapidglm_bulk_de_ex` and
+`rapidglm_edger_ql_ex` without changing existing structs or symbols.
+C API feature version 7 adds `rapidglm_cuda_available`, `rapidglm_sceptre_ex`
+and `rapidglm_sceptre_grid_ex` without changing existing structs or symbols.
+Version 6 was used only in development.
 C API feature version 5 (1.6.1) adds `rapidglm_qtl`, `rapidglm_qtl_options`,
 `rapidglm_qtl_genotypes` and `rapidglm_qtl_phenotypes`; nothing of version 4
 changes. C API feature version 2 adds the 1.4.0 entry points and version 4 (1.6.0) the

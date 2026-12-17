@@ -1,4 +1,7 @@
 #pragma once
+#ifdef RAPIDGLM_CUDA_TRIAL
+#include "gpu_alias.hpp"
+#endif
 #include "inference.hpp"
 #include "sparse.hpp"
 #include <array>
@@ -471,6 +474,11 @@ struct SamplerScratch {
     boost::dynamic_bitset<std::uint64_t> membership;
     std::vector<std::size_t> picked;
 };
+#ifdef RAPIDGLM_CUDA_TRIAL
+namespace detail {
+struct HazardLine;
+}
+#endif
 // Each sampler returns unique, sorted treated observation indices. Legacy
 // two-argument callbacks still work; built-ins additionally accept task-owned
 // scratch so concurrent draws never share mutable membership state.
@@ -490,6 +498,10 @@ class Sampler {
     Batch batch_;
 
   public:
+#ifdef RAPIDGLM_CUDA_TRIAL
+    // Present only for sparse hazard draws in the CUDA CLI.
+    std::shared_ptr<const detail::HazardLine> hazard;
+#endif
     Sampler() = default;
     template <class F, std::enable_if_t<!std::is_same_v<std::decay_t<F>, Sampler> &&
                                             std::is_invocable_r_v<void, F &, CounterRng &,
@@ -596,13 +608,22 @@ inline Sampler permutation_sampler(const Vector &labels,
 // thinned's stream. When the mean probability is at least 1/16 none has an
 // advantage and the direct stream is used. hazard is the default; thinned was
 // the default of releases before 1.6.0.
-enum class CrtDraw { thinned, direct, hazard };
+enum class CrtDraw {
+    thinned,
+    direct,
+    hazard,
+#ifdef RAPIDGLM_CUDA_TRIAL
+    hazard_philox,
+    alias_philox,
+#endif
+};
 // How a skew-normal fit to the null statistics is accepted. ks: its
 // Kolmogorov-Smirnov discrepancy alone, the check of releases before 1.0.0.
 // strict: the fit must also not understate the tail on the statistic's side
 // (detail::skew_normal_tail_is_sound), and a p-value beyond the reach of the
 // current budget is accepted only on the last budget (NullStages).
-enum class FitCheck { strict, ks };
+// sceptre_default is resolved by SceptreOptions before running any pair.
+enum class FitCheck { strict, ks, sceptre_default };
 namespace detail {
 // Standard exponential variates by the ziggurat of Marsaglia & Tsang (2000,
 // doi:10.18637/jss.v005.i08) with 256 layers. One 64-bit word gives the layer
@@ -658,12 +679,16 @@ inline const ExponentialZiggurat &exponential_ziggurat() {
 // for a line of 1,000). A probability of 1 gets length 40, which is missed
 // with probability 4e-18, below the spacing of doubles at 1.
 struct HazardLine {
+#ifdef RAPIDGLM_CUDA_TRIAL
+    AliasTable alias;
+#endif
     Vector end; // end[i]: the line's length through observation i
     std::vector<std::uint32_t>
         guide;                   // guide[j]: no later than the owner of any position in bucket j
     double total = 0, scale = 0; // scale: buckets per unit length
     std::size_t buckets = 0;
-    explicit HazardLine(const Vector &probabilities) : end(probabilities.size()) {
+    explicit HazardLine(const Vector &probabilities, bool guide_needed = true)
+        : end(probabilities.size()) {
         const std::size_t n = probabilities.size();
         for (std::size_t i = 0; i < n; ++i) {
             total += std::min(40.0, -std::log1p(-probabilities[i]));
@@ -674,6 +699,8 @@ struct HazardLine {
         // One bucket per observation: a position's owner is then found from its
         // bucket's entry after one further step on average.
         buckets = n;
+        if (!guide_needed)
+            return;
         scale = static_cast<double>(buckets) / total;
         guide.resize(buckets);
         std::size_t k = 0;
@@ -751,6 +778,15 @@ inline void merge_runs(std::vector<std::size_t> &out, std::size_t middle,
 // probability (8 bytes); for the hazard line, its end (8 bytes) and its
 // bucket's entry (4 bytes).
 inline constexpr std::size_t crt_sampler_bytes_per_observation = 12;
+inline std::size_t crt_sampler_bytes(std::size_t n, [[maybe_unused]] CrtDraw method) {
+    const auto ordinary = crt_sampler_bytes_per_observation * n;
+#ifdef RAPIDGLM_CUDA_TRIAL
+    if (method == CrtDraw::alias_philox && n && n <= detail::AliasTable::max_cells)
+        return std::max(ordinary, sizeof(std::uint64_t) *
+                                      (detail::AliasTable::counts + detail::AliasTable::slots(n)));
+#endif
+    return ordinary;
+}
 // `aes`: whether hazard may use the AES generator; by default, whether the
 // processor has AES instructions. Without it hazard is thinned. (Passing true
 // on a processor without the instructions computes the same draws by table
@@ -774,15 +810,49 @@ inline Sampler crt_sampler(Vector probabilities, CrtDraw method = CrtDraw::hazar
         return direct(std::move(probabilities));
     require(probabilities.size() <= std::numeric_limits<std::uint32_t>::max(),
             "too many observations for the sparse CRT samplers");
-    if (method == CrtDraw::hazard && aes) {
+    bool hazard = method == CrtDraw::hazard && aes;
+#ifdef RAPIDGLM_CUDA_TRIAL
+    if (method == CrtDraw::alias_philox) {
+        auto line = std::make_shared<detail::HazardLine>(probabilities, false);
+        if (4 * line->total >= probabilities.size() || !line->alias.build(line->end))
+            return direct(std::move(probabilities));
+        Vector().swap(line->end);
+        Sampler sampler(
+            [line](CounterRng &rng, std::vector<std::size_t> &out) { line->alias.draw(rng, out); });
+        sampler.hazard = line;
+        return sampler;
+    }
+    hazard = hazard || method == CrtDraw::hazard_philox;
+#endif
+    if (hazard) {
         auto line = std::make_shared<const detail::HazardLine>(probabilities);
         // Probabilities near 1 make the line long (up to 40 per observation);
         // beyond a point for every fourth observation the direct stream is used.
         if (4 * line->total >= static_cast<double>(probabilities.size()))
             return direct(std::move(probabilities));
+#ifdef RAPIDGLM_CUDA_TRIAL
+        // The opt-in Philox stream is also used by CPU-only runs of the trial
+        // and by pairs that cannot be dispatched to the GPU.
+        if (method == CrtDraw::hazard_philox) {
+            auto sampler = Sampler::with_batch(
+                [line](CounterRng &rng, std::vector<std::size_t> &out, SamplerScratch &) {
+                    line->draw(rng, out, detail::exponential_ziggurat());
+                },
+                [line](std::uint64_t seed, std::uint64_t test, std::size_t first, std::size_t count,
+                       std::vector<std::vector<std::size_t>> &out) {
+                    std::vector<CounterRng> gaps;
+                    gaps.reserve(count);
+                    for (std::size_t d = 0; d < count; ++d)
+                        gaps.emplace_back(seed, test, first + d);
+                    line->batch(gaps, out);
+                });
+            sampler.hazard = line;
+            return sampler;
+        }
+#endif
         // The gaps of a draw come from an AES generator keyed by the draw's
         // Philox stream: a draw needs a word per selected observation.
-        return Sampler::with_batch(
+        auto sampler = Sampler::with_batch(
             [line](CounterRng &rng, std::vector<std::size_t> &out, SamplerScratch &) {
                 auto gaps = AesCounterRng::from(rng);
                 line->draw(gaps, out, detail::exponential_ziggurat());
@@ -797,6 +867,10 @@ inline Sampler crt_sampler(Vector probabilities, CrtDraw method = CrtDraw::hazar
                 }
                 line->batch(gaps, out);
             });
+#ifdef RAPIDGLM_CUDA_TRIAL
+        sampler.hazard = line;
+#endif
+        return sampler;
     }
     // The gap is floor(x) for x = log(1 - u) / log(1 - q) >= 0. For an integer
     // bound S, floor(x) < S exactly when x < S, and converting a non-negative x

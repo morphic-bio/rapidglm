@@ -183,6 +183,7 @@ BOOST_AUTO_TEST_CASE(c_api_scan_and_sceptre_match_cpp) {
     const int kinds[] = {RAPIDGLM_PAIR_DISCOVERY, RAPIDGLM_PAIR_DISCOVERY, RAPIDGLM_PAIR_DISCOVERY};
     rapidglm_sceptre_options sc;
     rapidglm_sceptre_options_init(&sc, 1);
+    BOOST_TEST(sc.fit_check == RAPIDGLM_FIT_CHECK_AUTO);
     sc.cell_qc = 0;
     sc.min_nonzero = 1;
     sc.budgets = budgets;
@@ -446,7 +447,12 @@ void check_sceptre_table(const rapidglm_table *t, const SceptreResult &r) {
                                                  : RAPIDGLM_NULL_START_COLD));
     BOOST_TEST(scalar("null_refined") == static_cast<double>(r.null_refined));
     BOOST_TEST(scalar("null_cold_refits") == static_cast<double>(r.null_cold_refits));
-    BOOST_TEST(rapidglm_table_scalars(t) == 19u);
+    BOOST_TEST(scalar("device_used") == RAPIDGLM_DEVICE_CPU);
+    for (auto key : {"gpu_draws", "gpu_batches", "gpu_counted_pairs", "gpu_cache_passes",
+                     "gpu_largest_cache_bytes", "gpu_null_attempts", "gpu_null_retries",
+                     "gpu_assignment_attempts", "gpu_assignment_retries"})
+        BOOST_TEST(scalar(key) == 0.0);
+    BOOST_TEST(rapidglm_table_scalars(t) == 29u);
     BOOST_TEST(scalar("division_mode") == rapidglm_division_mode());
 }
 } // namespace
@@ -514,7 +520,7 @@ BOOST_AUTO_TEST_CASE(c_api_sceptre_stream_keys_and_families_match_cpp) {
             auto *t = run(c);
             const auto r = sceptre(s.x, s.y.s, s.g.s, s.guides, s.pairs, {}, o);
             check_sceptre_table(t, r);
-            // The option changes the table.
+            // Response IDs do not change a shared target stream.
             const double *p = rapidglm_table_numeric(t, "p_value"),
                          *p0 = rapidglm_table_numeric(defaults, "p_value"),
                          *q0 = rapidglm_table_numeric(defaults, "adjusted_p");
@@ -524,8 +530,8 @@ BOOST_AUTO_TEST_CASE(c_api_sceptre_stream_keys_and_families_match_cpp) {
                 p_differs += !same(p[i], p0[i]);
                 q_differs += !same(q[i], q0[i]);
             }
-            BOOST_TEST((p_differs > 0) == (mode <= 1 || mode == 4));
-            BOOST_TEST(q_differs > 0u);
+            BOOST_TEST((p_differs > 0) == (mode == 0 || mode == 4));
+            BOOST_TEST((q_differs > 0) == (mode != 1));
             rapidglm_table_free(t);
         }
     }

@@ -218,6 +218,7 @@ BOOST_AUTO_TEST_CASE(edger_ql_finds_changed_genes_and_is_reproducible) {
     // Same results with several threads.
     o.threads = 4;
     const auto again = edger_ql(b.x, b.counts, 1, o);
+    BOOST_TEST(again.norm_factors == r.norm_factors, boost::test_tools::per_element());
     BOOST_TEST(again.dispersion == r.dispersion);
     BOOST_TEST(again.df_prior == r.df_prior);
     for (std::size_t g = 0; g < r.genes.size(); ++g) {

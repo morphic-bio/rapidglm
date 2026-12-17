@@ -27,8 +27,8 @@ so systematically more discoveries.
 
 ## Change
 
-(Since 1.0.0 the acceptance of the skew-normal fit is stricter by default than
-the one this page describes; `fit_check=ks` gives the acceptance used here.
+(Versions 1.0.0 through 1.7.0 used a stricter default check. To reproduce
+the historical KS runs use `fit_check=ks` with `reuse_draws=false`.
 See METHODS.md, Resampling. With version 1.2.0 the receipt repeats the ten
 seeds of each panel under RapidGLM's defaults as well, `defaults_screen_0.02`:
 on these panels they give the discoveries of `fit_check=ks` in every seed.)

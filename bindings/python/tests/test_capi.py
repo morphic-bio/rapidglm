@@ -115,6 +115,36 @@ class CAPI(unittest.TestCase):
         counts[0, 7] = 4000  # an outlier count
         return x, counts
 
+    def test_application_devices(self):
+        x, y = self.bulk_data()
+        for f in (rapidglm.bulk_de, rapidglm.edger_ql):
+            self.assertEqual(f(x, y).attrs["device_used"], "cpu")
+            with self.assertRaisesRegex(ValueError, "device"):
+                f(x, y, device="other")
+        design = x.copy()
+        design[:, 1] += np.arange(len(design)) / 20
+        with self.assertRaisesRegex(ValueError, "binary design"):
+            rapidglm.bulk_de(design, y, device="cuda")
+        self.assertEqual(rapidglm.bulk_de(design, y, device="auto").attrs["device_used"], "cpu")
+        with self.assertRaisesRegex(ValueError, "TMM"):
+            rapidglm.edger_ql(x, y, normalization="none", device="cuda")
+        self.assertEqual(rapidglm.edger_ql(x, y, norm_factors=np.ones(len(y)),
+                                           device="auto").attrs["device_used"], "cpu")
+        data = self.qtl_data()
+        args = (data["gaussian"], data["info"], data["calls"].T, data["variants"])
+        with self.assertRaisesRegex(ValueError, "permutations"):
+            rapidglm.qtl(*args, family="gaussian", permutations=0, device="cuda")
+        cpu = rapidglm.qtl(*args, family="gaussian", permutations=20,
+                           permutation_precision="double", device="auto")
+        self.assertEqual(cpu.attrs["device_used"], "cpu")
+        if not rapidglm.cuda_available():
+            for f in (rapidglm.bulk_de, rapidglm.edger_ql):
+                with self.assertRaisesRegex(ValueError, "CUDA"):
+                    f(x, y, device="cuda")
+                self.assertEqual(f(x, y, device="auto").attrs["device_used"], "cpu")
+            with self.assertRaisesRegex(ValueError, "CUDA"):
+                rapidglm.qtl(*args, family="gaussian", permutations=20, device="cuda")
+
     def test_bulk_de_matches_cli(self):
         x, counts = self.bulk_data()
         files = dict(design=write_design(self.root / "design.tsv", x),
@@ -261,10 +291,31 @@ class CAPI(unittest.TestCase):
         for name in ("discovery_rejections", "calibration_rejections", "power_rejections"):
             self.assertEqual(frame.attrs[name], record[name], name)
 
+    def test_sceptre_device_selection(self):
+        *args, _ = self.screen()
+        opts = dict(moi="high", budgets=[99], seed=8)
+        default = rapidglm.sceptre(*args, **opts)
+        self.assertEqual(default.attrs["device_used"], "cpu")
+        self.assertEqual(default.attrs["gpu_draws"], 0)
+        # A device-ineligible screen keeps the CPU statistical defaults.
+        fallback = rapidglm.sceptre(*args, device="auto", batch_scoring=False, **opts)
+        self.assertEqual(fallback.attrs["device_used"], "cpu")
+        pd.testing.assert_frame_equal(default, fallback)
+        with self.assertRaisesRegex(ValueError, "high-MOI"):
+            rapidglm.sceptre(*args, device="cuda", moi="low")
+        with self.assertRaisesRegex(ValueError, "device"):
+            rapidglm.sceptre(*args, device="unknown")
+        if not rapidglm.cuda_available():
+            with self.assertRaisesRegex(ValueError, "CUDA"):
+                rapidglm.sceptre(*args, device="cuda", **opts)
+            pd.testing.assert_frame_equal(default, rapidglm.sceptre(*args, device="auto", **opts))
+
     def test_sceptre_matches_cli(self):
         x, responses, assignments, guides, pairs, files = self.screen()
         cases = [
             dict(moi="high", budgets=[199, 1999], seed=3, threads=4),
+            dict(moi="high", budgets=[199, 1999], fit_check="strict", seed=3),
+            dict(moi="high", budgets=[199, 1999], confirm_draws=9999, seed=3),
             dict(moi="high", integration="singleton", approximation="no_approximation",
                  budgets=[199], seed=9, effect_fits="all", adjustment="bonferroni"),
             dict(moi="high", null_model="direct", family="poisson", resampling_mechanism="permutations",
@@ -349,10 +400,11 @@ class CAPI(unittest.TestCase):
                 self.assertEqual(record["stream_keys"], arguments.get("stream_keys", "identity"))
                 self.assertEqual(record["adjustment_family"], arguments.get("adjustment_family", "tested"))
                 if "integration" not in arguments:
-                    # The keys change the draws; the family, the adjusted p-values alone.
-                    keys = "stream_keys" in arguments or "response_ids" in arguments
+                    # Shared streams depend on the target alone.
+                    keys = "stream_keys" in arguments
                     self.assertEqual(frame["p_value"].equals(default["p_value"]), not keys)
-                    self.assertEqual(frame["adjusted_p"].equals(default["adjusted_p"]), not arguments)
+                    self.assertEqual(frame["adjusted_p"].equals(default["adjusted_p"]),
+                                     not arguments or "response_ids" in arguments)
         # Batch scoring (the default) gives the records of scoring pair by pair.
         unbatched = rapidglm.sceptre(x, responses, assignments, guides, pairs, **common, batch_scoring=False)
         pd.testing.assert_frame_equal(unbatched, default, check_exact=True)

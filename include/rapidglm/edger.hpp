@@ -1,5 +1,8 @@
 #pragma once
 #include "bulk.hpp"
+#ifdef RAPIDGLM_DE_TRIAL
+#include "de_trial.hpp"
+#endif
 #include "hypothesis.hpp"
 #include "kernels.hpp"
 #include "sparse.hpp"
@@ -26,6 +29,9 @@
 // dispersions below 0.3.
 namespace rapidglm {
 struct QlOptions {
+#ifdef RAPIDGLM_DE_TRIAL
+    gpu_newton::DeStats *gpu_stats = nullptr;
+#endif
     // filterByExpr: keep a gene with at least min_count reads per median library
     // (as CPM) in at least the minimum group size of samples, and min_total_count
     // reads in all. The minimum group size is the inverse of the largest leverage
@@ -1152,6 +1158,9 @@ inline QlResult edger_ql(const Matrix &design, const SparseCSC &counts,
         });
     for (double v : out.filtered_library_sizes)
         require(v > 0, "a sample has no reads in the kept genes");
+#ifdef RAPIDGLM_DE_TRIAL
+    gpu_newton::Timer tmm_timer;
+#endif
     // TMM.
     out.norm_factors.assign(n, 1);
     if (!o.norm_factors.empty()) {
@@ -1159,36 +1168,71 @@ inline QlResult edger_ql(const Matrix &design, const SparseCSC &counts,
         out.norm_factors = o.norm_factors;
     } else if (o.tmm) {
         const auto &lib = out.filtered_library_sizes;
-        Matrix t(n, g); // sample-major
-        for (std::size_t r = 0; r < g; ++r)
-            for (std::size_t i = 0; i < n; ++i)
-                t(i, r) = y(r, i);
-        Vector upper(n);
-        for (std::size_t i = 0; i < n; ++i) {
-            Vector share(g);
-            for (std::size_t r = 0; r < g; ++r)
-                share[r] = t(i, r) / lib[i];
-            upper[i] = detail::quantile7(std::move(share), 0.75);
-        }
-        const double mean_upper = std::accumulate(upper.begin(), upper.end(), 0.0) / n;
         std::size_t reference = 0;
-        for (std::size_t i = 1; i < n; ++i)
-            if (std::abs(upper[i] - mean_upper) < std::abs(upper[reference] - mean_upper))
-                reference = i;
+#ifdef RAPIDGLM_DE_TRIAL
+        std::vector<unsigned char> mask;
+        if (gpu_newton::enabled(o.gpu_stats)) {
+            require(y.values.size() <= 100000000 && o.logratio_trim >= 0 &&
+                        o.logratio_trim <= 0.5 && o.sum_trim >= 0 && o.sum_trim <= 0.5,
+                    "unsupported CUDA TMM size or trim");
+            mask.resize(y.values.size());
+            int picked = gpu_newton::tmm(n, g, y.values.data(), lib.data(), o.logratio_trim,
+                                         o.sum_trim, mask.data());
+            if (picked < 0)
+                mask.clear();
+            else
+                reference = static_cast<std::size_t>(picked);
+            if (o.gpu_stats) {
+                o.gpu_stats->tmm_samples = n;
+                o.gpu_stats->tmm_retries = mask.empty() ? n : 0;
+            } else
+                std::fprintf(stderr, "tmm retries %zu/%zu\n", mask.empty() ? n : std::size_t(0), n);
+        }
+        if (mask.empty())
+#endif
+        {
+            Vector upper(n);
+            parallel_for(n, o.threads, [&](std::size_t i) {
+                Vector share(g);
+                for (std::size_t r = 0; r < g; ++r)
+                    share[r] = y(r, i) / lib[i];
+                upper[i] = detail::quantile7(std::move(share), 0.75);
+            });
+            const double mean_upper = std::accumulate(upper.begin(), upper.end(), 0.0) / n;
+            for (std::size_t i = 1; i < n; ++i)
+                if (std::abs(upper[i] - mean_upper) < std::abs(upper[reference] - mean_upper))
+                    reference = i;
+        }
         // log2 of each share, as A takes it: (log2(y_k / N_k) + log2(y_r / N_r)) / 2.
         Vector reference_share(g);
         for (std::size_t r = 0; r < g; ++r)
             reference_share[r] =
-                t(reference, r) > 0 ? std::log2(t(reference, r) / lib[reference]) : 0;
-        double log_mean = 0;
-        for (std::size_t k = 0; k < n; ++k) {
+                y(r, reference) > 0 ? std::log2(y(r, reference) / lib[reference]) : 0;
+        parallel_for(n, o.threads, [&](std::size_t k) {
+#ifdef RAPIDGLM_DE_TRIAL
+            // Use host log2 and the original reduction order. Even a last-bit
+            // change in a factor can change a later coefficient fit's status.
+            if (!mask.empty()) {
+                const double nk = lib[k], nr = lib[reference];
+                double numerator = 0, denominator = 0;
+                for (std::size_t r = 0; r < g; ++r)
+                    if (mask[k * g + r]) {
+                        const double ok = y(r, k), rr = y(r, reference);
+                        const double weight = (nk - ok) / (nk * ok) + (nr - rr) / (nr * rr);
+                        numerator += std::log2((ok / nk) / (rr / nr)) / weight;
+                        denominator += 1 / weight;
+                    }
+                out.norm_factors[k] = denominator > 0 ? std::exp2(numerator / denominator) : 1;
+                return;
+            }
+#endif
             Vector m, a, v;
             m.reserve(g);
             a.reserve(g);
             v.reserve(g);
             const double nk = lib[k], nr = lib[reference];
             for (std::size_t r = 0; r < g; ++r) {
-                const double ok = t(k, r), rr = t(reference, r);
+                const double ok = y(r, k), rr = y(r, reference);
                 if (ok > 0 && rr > 0) {
                     m.push_back(std::log2((ok / nk) / (rr / nr)));
                     a.push_back((std::log2(ok / nk) + reference_share[r]) / 2);
@@ -1207,8 +1251,11 @@ inline QlResult edger_ql(const Matrix &design, const SparseCSC &counts,
                     denominator += 1 / v[r];
                 }
             out.norm_factors[k] = denominator > 0 ? std::exp2(numerator / denominator) : 1;
-            log_mean += std::log(out.norm_factors[k]);
-        }
+        });
+        // Keep the final reduction in sample order for every thread count.
+        double log_mean = 0;
+        for (double f : out.norm_factors)
+            log_mean += std::log(f);
         log_mean /= n;
         for (auto &f : out.norm_factors)
             f /= std::exp(log_mean);
@@ -1232,6 +1279,9 @@ inline QlResult edger_ql(const Matrix &design, const SparseCSC &counts,
             prior_offset[i] = std::log(out.effective_library_sizes[i] + 2 * prior[i]);
         }
     };
+#ifdef RAPIDGLM_DE_TRIAL
+    tmm_timer.mark("tmm");
+#endif
     // Average log CPM.
     Vector ave(g);
     {

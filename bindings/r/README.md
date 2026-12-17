@@ -37,8 +37,15 @@ attr(eqtl, "nominal")     # every variant-phenotype pair
   zero-based, half-open) and `id`, and `variant_info` the columns `chrom`,
   `position` (1-based), `id` and optionally `allele1` and `allele2`. Variants on
   chromosomes without a phenotype are ignored.
-- All call the RapidGLM C interface, which the package compiles in, so they
-  run the same code as the CLI and the Python package.
+- The package embeds the CPU C interface by default. For
+  [CUDA SCEPTRE](../../docs/GPU_SCEPTRE_C_API.md), set `RAPIDGLM_C_LIBRARY`
+  to the GPU shared library at installation and pass `device = "cuda"` to
+  `sceptre()` or `sceptre_grid()`. Check `attr(pairs_res, "run")$gpu_draws`.
+- With [C API version 8](../../docs/GPU_APPLICATION_C_API.md), the same
+  installation accepts `device = "cuda"` in `qtl()`, `bulk_de()` and
+  `edger_ql()` for Gaussian and NB permutations, DESeq2 dispersion searches
+  and TMM normalization, respectively. The default is `"cpu"`. Use `"auto"`
+  for CPU fallback and inspect `attr(result, "run")$device_used`.
 - Inputs follow R conventions:
   - `counts` and `responses` are genes x observations (dense or `Matrix`);
   - the design is a matrix, or a formula with `col_data`/`cell_data`;

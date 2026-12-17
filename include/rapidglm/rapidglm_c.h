@@ -25,20 +25,35 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(RAPIDGLM_CUDA_C_API) && defined(__GNUC__)
+#pragma GCC visibility push(default)
+#endif
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* Version 5 (1.6.1): rapidglm_qtl, cis-QTL mapping, with rapidglm_qtl_options,
+/* Version 8: optional device selection for bulk DE, edgeR QL and cis-QTL.
+ * Version 7: optional CUDA SCEPTRE entry points. Existing option structs
+ * and CPU entry points are unchanged.
+ * Version 6 was used only by development builds.
+ * Version 5 (1.6.1): rapidglm_qtl, cis-QTL mapping, with rapidglm_qtl_options,
  * rapidglm_qtl_genotypes and rapidglm_qtl_phenotypes. Nothing of version 4 changed.
  * Version 4 (1.6.0): the crt_draw_used scalar of the sceptre and scan tables,
  * the special functions rapidglm_<f>_array and rapidglm_special_path,
  * null_start and batch_scoring appended to rapidglm_sceptre_options, and the
  * null_start_used, null_refined and null_cold_refits scalars of the
  * rapidglm_sceptre table. Version 3 was used only by development builds. */
-#define RAPIDGLM_C_API_VERSION 5
+#define RAPIDGLM_C_API_VERSION 8
 
 enum { RAPIDGLM_OK = 0, RAPIDGLM_ERROR_INVALID = 1, RAPIDGLM_ERROR_FAILED = 2 };
+
+/* The _ex application functions add one device argument before the output
+ * pointers (SCEPTRE also has a Tier 2 flag). CPU keeps the normal implementation.
+ * CUDA requires an eligible configuration and CUDA device 0. AUTO selects CPU
+ * when configuration or device is ineligible. Inspect device_used on the primary
+ * result and the application-specific GPU counters for actual work done. */
+enum { RAPIDGLM_DEVICE_CPU = 0, RAPIDGLM_DEVICE_CUDA = 1, RAPIDGLM_DEVICE_AUTO = 2 };
+int rapidglm_cuda_available(void);
 
 /* Library version string, C API version and the last error on this thread. */
 const char *rapidglm_version(void);
@@ -149,6 +164,9 @@ void rapidglm_bulk_options_init(rapidglm_bulk_options *options);
  * lfc_prior_variance. */
 int rapidglm_bulk_de(const rapidglm_dense *design, const rapidglm_sparse *counts,
                      const rapidglm_bulk_options *options, rapidglm_table **result);
+/* Binary designs. gpu_gene_searches and gpu_map_searches count dispersion searches. */
+int rapidglm_bulk_de_ex(const rapidglm_dense *design, const rapidglm_sparse *counts,
+                        const rapidglm_bulk_options *options, int device, rapidglm_table **result);
 
 /* Benjamini-Hochberg adjustment after bulk_de's independent filtering on the
  * mean of normalized counts (baseMean), for re-adjusting a bulk_de table at
@@ -215,6 +233,9 @@ void rapidglm_ql_options_init(rapidglm_ql_options *options);
  * library_sizes, filtered_library_sizes, norm_factors, effective_library_sizes. */
 int rapidglm_edger_ql(const rapidglm_dense *design, const rapidglm_sparse *counts,
                       const rapidglm_ql_options *options, rapidglm_table **result);
+/* Requires TMM without supplied factors. gpu_tmm_samples counts samples processed. */
+int rapidglm_edger_ql_ex(const rapidglm_dense *design, const rapidglm_sparse *counts,
+                         const rapidglm_ql_options *options, int device, rapidglm_table **result);
 
 /* Perturbation (SCEPTRE-method) workflow. */
 enum { RAPIDGLM_PAIR_DISCOVERY = 0, RAPIDGLM_PAIR_NEGATIVE = 1, RAPIDGLM_PAIR_POSITIVE = 2 };
@@ -232,13 +253,16 @@ enum { RAPIDGLM_EFFECTS_SIGNIFICANT = 0, RAPIDGLM_EFFECTS_ALL = 1, RAPIDGLM_EFFE
 enum { RAPIDGLM_CRT_THINNED = 0, RAPIDGLM_CRT_DIRECT = 1, RAPIDGLM_CRT_HAZARD = 2 };
 /* Acceptance of the skew-normal fit: strict also checks the tail on the
  * statistic's side; ks is the check of releases before 1.0.0. */
-enum { RAPIDGLM_FIT_CHECK_STRICT = 0, RAPIDGLM_FIT_CHECK_KS = 1 };
+enum {
+    RAPIDGLM_FIT_CHECK_STRICT = 0,
+    RAPIDGLM_FIT_CHECK_KS = 1,
+    /* SCEPTRE only. KS with shared target draws unless confirming small p-values. */
+    RAPIDGLM_FIT_CHECK_AUTO = 2
+};
 #define RAPIDGLM_CONFIRM_AUTO ((size_t)-1)
-/* What a pair's random stream is keyed by. identity: the seed, the response
- * (its ID, or else its column) and the target (the guide for a per-guide
- * test), so a pair's record is the same wherever it is listed and with
- * whatever other pairs; a pair may then be listed once within a kind.
- * position: the pair's place in the list (releases before 1.3.0). */
+/* With identity keys, shared draws depend on the seed and target (guide for
+ * a per-guide test). Independent streams also use the response ID. With
+ * position keys the position of the target or pair determines the stream. */
 enum { RAPIDGLM_STREAMS_IDENTITY = 0, RAPIDGLM_STREAMS_POSITION = 1 };
 /* The family within which p-values of a kind are adjusted. tested: the pairs
  * that pass pair QC; the other pairs get no adjusted p-value (NaN). listed:
@@ -271,7 +295,7 @@ typedef struct {
     int threads;
     int bonferroni; /* Bonferroni instead of BH adjustment of discovery pairs */
     int crt_draw;   /* default RAPIDGLM_CRT_HAZARD */
-    int fit_check;  /* default RAPIDGLM_FIT_CHECK_STRICT */
+    int fit_check;  /* default RAPIDGLM_FIT_CHECK_AUTO */
     /* Draws on which a skew-normal p-value too small for the last budget to
      * check is confirmed (strict check). Default RAPIDGLM_CONFIRM_AUTO: ten
      * times the last budget (199999 for the default budgets). Off when 0 or not
@@ -348,6 +372,38 @@ int rapidglm_sceptre_grid(const rapidglm_dense *design, const rapidglm_sparse *r
                           const size_t *pair_responses, const char *const *pair_targets,
                           const int *pair_kinds, const rapidglm_sceptre_options *options,
                           rapidglm_table **result, rapidglm_table **tally);
+
+/* Device selection for SCEPTRE. The old functions select CPU.
+ * CUDA requires high-MOI CRT with complement controls. AUTO falls back to
+ * CPU for unsupported inputs or when no GPU is available. Explicit CUDA
+ * fails in those cases. The optional Philox samplers require a CUDA build
+ * even for CPU comparisons. For backend defaults, set options->approximate
+ * to RAPIDGLM_APPROXIMATE_AUTO (fitted on CPU, empirical on GPU unless a
+ * fit check or positive confirmation budget is requested). 0 and 1 still
+ * explicitly select empirical and fitted tails. gasperini_tier2=1 requests
+ * the CLI's adaptive Tier 2 schedule, requiring alias_philox and CUDA.
+ * Scalars device_used, gpu_draws, gpu_batches, gpu_counted_pairs and
+ * gpu_cache_passes report the backend and work actually offloaded. */
+enum { RAPIDGLM_CRT_ALIAS_PHILOX = 3, RAPIDGLM_CRT_HAZARD_PHILOX = 4 };
+enum { RAPIDGLM_APPROXIMATE_AUTO = -1 };
+int rapidglm_sceptre_ex(const rapidglm_dense *design, const rapidglm_sparse *responses,
+                        const rapidglm_sparse *assignments, size_t n_guides,
+                        const char *const *guide_ids, const char *const *guide_targets,
+                        const int *guide_non_targeting, size_t n_pairs,
+                        const size_t *pair_responses, const char *const *pair_targets,
+                        const int *pair_kinds, const rapidglm_sceptre_options *options, int device,
+                        int gasperini_tier2, rapidglm_table **result);
+int rapidglm_sceptre_grid_ex(const rapidglm_dense *design, const rapidglm_sparse *responses,
+                             const rapidglm_sparse *assignments, size_t n_guides,
+                             const char *const *guide_ids, const char *const *guide_targets,
+                             const int *guide_non_targeting, size_t n_discovery,
+                             const char *const *discovery_targets, size_t n_negative,
+                             const char *const *negative_targets, size_t n_grid_responses,
+                             const size_t *grid_responses, size_t n_pairs,
+                             const size_t *pair_responses, const char *const *pair_targets,
+                             const int *pair_kinds, const rapidglm_sceptre_options *options,
+                             int device, int gasperini_tier2, rapidglm_table **result,
+                             rapidglm_table **tally);
 
 /* Score scan: each response's null model fitted once, many predictors tested. */
 enum {
@@ -472,6 +528,12 @@ int rapidglm_qtl(const rapidglm_qtl_phenotypes *phenotypes, const rapidglm_qtl_g
                  const rapidglm_dense *covariates, const double *library_sizes,
                  const rapidglm_qtl_options *options, rapidglm_table **result,
                  rapidglm_table **nominal);
+/* Gaussian (single precision) and NB permutations. gpu_permutations and
+ * gpu_variant_scores count GPU work. Nominal tests and lead variants stay on CPU. */
+int rapidglm_qtl_ex(const rapidglm_qtl_phenotypes *phenotypes,
+                    const rapidglm_qtl_genotypes *genotypes, const rapidglm_dense *covariates,
+                    const double *library_sizes, const rapidglm_qtl_options *options, int device,
+                    rapidglm_table **result, rapidglm_table **nominal);
 
 /* Special functions of double over arrays (include/rapidglm/vmath.hpp; since C
  * API version 3): out[i] = f(x[i]) for n values; out may equal x. log, log1p,
@@ -492,4 +554,7 @@ const char *rapidglm_special_path(void);
 }
 #endif
 
+#if defined(RAPIDGLM_CUDA_C_API) && defined(__GNUC__)
+#pragma GCC visibility pop
+#endif
 #endif /* RAPIDGLM_C_H */

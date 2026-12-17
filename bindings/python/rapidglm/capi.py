@@ -216,6 +216,8 @@ _NULL_MODELS = {"sceptre": 0, "direct": 1}
 _EFFECT_FITS = {"significant": 0, "all": 1, "none": 2}
 _CALIBRATIONS = {"asymptotic": 0, "permutation": 1, "crt": 2}
 _CRT_DRAWS = {"thinned": 0, "direct": 1, "hazard": 2}
+_SCEPTRE_DRAWS = dict(_CRT_DRAWS, alias_philox=3, hazard_philox=4)
+_DEVICES = {"cpu": 0, "cuda": 1, "auto": 2}
 _FIT_CHECKS = {"strict": 0, "ks": 1}
 _APPROXIMATIONS = {"skew_normal": 1, "no_approximation": 0}
 _ADJUSTMENTS = {"BH": 0, "bonferroni": 1}
@@ -236,7 +238,7 @@ def _choice(name, value, choices):
 
 def _crt_draw_used(frame):
     """Name the CRT sampler used in ``attrs`` (the C interface gives its code)."""
-    names = {code: name for name, code in _CRT_DRAWS.items()}
+    names = {code: name for name, code in _SCEPTRE_DRAWS.items()}
     if "crt_draw_used" in frame.attrs:  # 1.6.0 on
         frame.attrs["crt_draw_used"] = names[int(frame.attrs["crt_draw_used"])]
     starts = {code: name for name, code in _NULL_STARTS.items()}
@@ -430,6 +432,15 @@ def _library():
                 ctypes.POINTER(table_p),
             ],
         )
+    if actual >= 7:
+        signatures["rapidglm_cuda_available"] = (ctypes.c_int, [])
+        for name, outputs in (("rapidglm_sceptre", 1), ("rapidglm_sceptre_grid", 2)):
+            result, args = signatures[name]
+            signatures[name + "_ex"] = (result, args[:-outputs] + [ctypes.c_int] * 2 + args[-outputs:])
+    if actual >= 8:
+        for name, outputs in (("rapidglm_bulk_de", 1), ("rapidglm_edger_ql", 1), ("rapidglm_qtl", 2)):
+            result, args = signatures[name]
+            signatures[name + "_ex"] = (result, args[:-outputs] + [ctypes.c_int] + args[-outputs:])
     for name, (restype, argtypes) in signatures.items():
         function = getattr(lib, name)
         function.restype = restype
@@ -442,6 +453,12 @@ def _library():
 def library_version():
     """Version of the loaded librapidglm_c."""
     return _library().rapidglm_version().decode()
+
+
+def cuda_available():
+    """Whether this C library can see a CUDA device for accelerated applications."""
+    lib = _library()
+    return lib.api_version >= 7 and bool(lib.rapidglm_cuda_available())
 
 
 # Inputs. Each helper returns the C view plus the arrays it points into, which
@@ -543,6 +560,20 @@ def _call(function, *args, tables=1):
     return frames[0] if tables == 1 else frames
 
 
+def _application(lib, name, device, *args, tables=1):
+    """Call a version 8 device-aware entry point or the older CPU entry point."""
+    backend = _choice("device", device, _DEVICES)
+    if lib.api_version >= 8:
+        result = _call(getattr(lib, name + "_ex"), *args, backend, tables=tables)
+    else:
+        if device == "cuda":
+            raise ValueError("CUDA QTL and bulk DE need librapidglm_c with C API version 8 or newer")
+        result = _call(getattr(lib, name), *args, tables=tables)
+    attrs = (result if tables == 1 else result[0]).attrs
+    attrs["device_used"] = ("cpu", "cuda")[int(attrs.get("device_used", 0))]
+    return result
+
+
 def _frame(table):
     lib = _library()
     rows = lib.rapidglm_table_rows(table)
@@ -622,7 +653,7 @@ def bulk_de(design, counts, coefficient=None, contrast=None, coefficients=None, 
             keep_minimum_start=None, outlier_sd=None, cooks_filter=None, cooks_cutoff=None,
             min_replicates_for_replace=None, independent_filtering=None, alpha=None,
             lfc_shrink="none", min_dispersion=None, max_dispersion=None, legacy_cooks=True, seed=None,
-            threads=1, *, division=None):
+            threads=1, *, division=None, device="cpu"):
     """Bulk differential expression by the DESeq2 procedure; counts are
     samples x genes. Tests the last design column unless ``coefficient``
     (a column index), ``contrast`` (one weight per column) or ``coefficients``
@@ -637,7 +668,11 @@ def bulk_de(design, counts, coefficient=None, contrast=None, coefficients=None, 
     robust dispersion as implemented in PyDESeq2 (MIT; Muzellec et al. 2023),
     which reproduces DESeq2's outlier flags; ``legacy_cooks=False`` uses
     RapidGLM's own estimator, which flags more genes in designs with many small
-    groups."""
+    groups.
+
+    device accepts "cpu" (default), "cuda" or "auto" with CPU fallback.
+    CUDA estimates gene-wise and MAP dispersions for binary designs.
+    The result's attrs["device_used"] records the selected backend."""
     lib = _library()
     x, xa = _dense(design)
     y, ya = _sparse(counts, "counts")
@@ -687,7 +722,8 @@ def bulk_de(design, counts, coefficient=None, contrast=None, coefficients=None, 
     if seed is not None:
         o.seed = int(seed)
     o.threads = int(threads)
-    frame = _call(lib.rapidglm_bulk_de, ctypes.byref(x), ctypes.byref(y), ctypes.byref(o))
+    frame = _application(lib, "rapidglm_bulk_de", device,
+                         ctypes.byref(x), ctypes.byref(y), ctypes.byref(o))
     del xa, ya, keep
     names = _feature_names(counts)
     if names is not None:
@@ -698,7 +734,7 @@ def bulk_de(design, counts, coefficient=None, contrast=None, coefficients=None, 
 @_division_parameter
 def edger_ql(design, counts, coefficient=None, contrast=None, coefficients=None, filter=True,
              min_count=None, min_total_count=None, large_n=None, min_prop=None, normalization="tmm",
-             norm_factors=None, dispersion=None, prior_count=None, threads=1, *, division=None):
+             norm_factors=None, dispersion=None, prior_count=None, threads=1, *, division=None, device="cpu"):
     """Quasi-likelihood differential expression following edgeR 4's default
     workflow (filterByExpr, TMM, glmQLFit, glmQLFTest); counts are samples x
     genes. Tests the last design column unless ``coefficient`` (a column
@@ -711,7 +747,11 @@ def edger_ql(design, counts, coefficient=None, contrast=None, coefficients=None,
     unshrunk_coefficient, F, PValue, FDR, deviance, deviance_adj,
     df_residual_adj, s2, s2_prior, s2_post, df_total. ``attrs`` holds
     dispersion, top_proportion, average_ql_dispersion, df_prior,
-    minimum_group, kept, top_genes and the library sizes and factors."""
+    minimum_group, kept, top_genes and the library sizes and factors.
+
+    device accepts "cpu" (default), "cuda" or "auto" with CPU fallback.
+    CUDA accelerates TMM normalization when factors are estimated.
+    The result's attrs["device_used"] records the selected backend."""
     lib = _library()
     x, xa = _dense(design)
     y, ya = _sparse(counts, "counts")
@@ -750,7 +790,8 @@ def edger_ql(design, counts, coefficient=None, contrast=None, coefficients=None,
     o.norm_factors, a = _doubles(norm_factors, x.rows, "norm_factors")
     keep.append(a)
     o.threads = int(threads)
-    frame = _call(lib.rapidglm_edger_ql, ctypes.byref(x), ctypes.byref(y), ctypes.byref(o))
+    frame = _application(lib, "rapidglm_edger_ql", device,
+                         ctypes.byref(x), ctypes.byref(y), ctypes.byref(o))
     del xa, ya, keep
     names = _feature_names(counts)
     if names is not None:
@@ -882,18 +923,25 @@ def _family_size(o, family_size):
 @_division_parameter
 def sceptre(design, responses, assignments, guides, pairs, moi="low", control_group=None,
             resampling_mechanism=None, integration="union", side="both",
-            approximation="skew_normal", budgets=None, screen=None, null_model="sceptre",
-            effect_fits="significant", crt_draw="hazard", fit_check="strict",
+            approximation=None, budgets=None, screen=None, null_model="sceptre",
+            effect_fits="significant", crt_draw=None, fit_check=None,
             confirm_draws=None, cell_qc=True, assignment_qc=True,
             min_nonzero=None, alpha=None, qc_lower=None, qc_upper=None, max_mito=None,
             qc_total=None, qc_detected=None, qc_mito=None, adjustment="BH", family="nb",
             dispersion="ml", theta=None, tolerance=None, max_iterations=None, offset=None,
             seed=1, threads=1, stream_keys="identity", response_ids=None,
             adjustment_family="tested", family_size=None, null_start="refine",
-            batch_scoring=True, *, _grid=None, division=None):
+            batch_scoring=True, *, device="cpu", gasperini_tier2=False, _grid=None, division=None):
     """Perturbation screen analysis by the SCEPTRE method.
 
     responses: cells x genes; assignments: cells x guides (binary calls).
+    device: "cpu" (default), "cuda" (require high-MOI batched CRT with
+    complement controls), or "auto" (allow CPU fallback). CUDA defaults
+    to independent empirical draws with budgets [499, 4999999] unless
+    fitted tails are requested. CPU defaults to the shared KS procedure.
+    Use crt_draw="alias_philox" for the fused GPU kernel. gasperini_tier2
+    selects the CLI's adaptive alias schedule. Inspect attrs["device_used"]
+    and attrs["gpu_draws"] for the backend and number of draws offloaded.
     guides: DataFrame (or records) with id, target and non_targeting, one row
     per assignment column. pairs: DataFrame with response (column index or
     name), target and kind (discovery/negative/positive).
@@ -906,17 +954,17 @@ def sceptre(design, responses, assignments, guides, pairs, moi="low", control_gr
     law from different random streams, so their p-values differ within Monte
     Carlo error. ``attrs["crt_draw_used"]`` names the sampler used.
 
-    fit_check: acceptance of the skew-normal fit. "strict" (default) also
-    checks the tail where the statistic lies and confirms small p-values on
-    confirm_draws draws (default: ten times the last budget, 199,999 for
-    the default budgets; 0 turns the confirmation off);
-    "ks" is the check of releases before 1.0.0.
+    CUDA builds also offer "alias_philox" and "hazard_philox" on both devices.
+    fit_check selects the skew-normal check. The CPU default uses "ks", shares
+    draws by target where supported and skips confirmation. "strict" checks
+    the tail on independent streams and confirms small p-values with ten
+    times the last budget (199,999 by default). Positive confirm_draws
+    selects "strict" when fit_check is omitted. Zero disables confirmation.
+    Empirical tails use independent draws.
 
-    stream_keys: what a pair's random stream is keyed by. "identity"
-    (default): the seed, the response and the target (the guide for a
-    per-guide test), so a pair's record is the same wherever it is listed and
-    with whatever other pairs; a pair may then be listed once within a kind.
-    "position": the pair's place in the list (releases before 1.3.0).
+    With stream_keys="identity", shared draws depend on the seed and target
+    (guide for a per-guide test). Independent streams also use the response ID.
+    With "position", the position of the target or pair determines the stream.
     response_ids: with identity keys, one ID per response column (distinct
     strings that stay with the response, such as gene names) to identify the
     responses by; None: their column indices.
@@ -954,6 +1002,12 @@ def sceptre(design, responses, assignments, guides, pairs, moi="low", control_gr
     # sceptre_grid(), which then also gets the tally.
     lib = _library()
     high = _choice("moi", moi, {"low": 0, "high": 1})
+    backend = _choice("device", device, _DEVICES)
+    if crt_draw is None:
+        crt_draw = "alias_philox" if gasperini_tier2 else "hazard"
+    if lib.api_version < 7 and (device == "cuda" or gasperini_tier2 or
+                                crt_draw in ("alias_philox", "hazard_philox")):
+        raise ValueError("CUDA SCEPTRE needs librapidglm_c with C API version 7 or newer")
     x, xa = _dense(design)
     y, ya = _sparse(responses, "responses")
     g, ga = _sparse(assignments, "assignments")
@@ -992,13 +1046,17 @@ def sceptre(design, responses, assignments, guides, pairs, moi="low", control_gr
         o.crt = _choice("resampling_mechanism", resampling_mechanism, {"permutations": 0, "crt": 1})
     o.integration = _choice("integration", integration, _INTEGRATION)
     o.side = _choice("side", side, _SIDES)
-    o.approximate = _choice("approximation", approximation, _APPROXIMATIONS)
+    if approximation is not None:
+        o.approximate = _choice("approximation", approximation, _APPROXIMATIONS)
+    elif lib.api_version >= 7:
+        o.approximate = -1
     keep.append(_budgets(o, budgets))
     if screen is not None:
         o.screen = float(screen)
     o.effect_fits = _choice("effect_fits", effect_fits, _EFFECT_FITS)
-    o.crt_draw = _choice("crt_draw", crt_draw, _CRT_DRAWS)
-    o.fit_check = _choice("fit_check", fit_check, _FIT_CHECKS)
+    o.crt_draw = _choice("crt_draw", crt_draw, _SCEPTRE_DRAWS)
+    if fit_check is not None:
+        o.fit_check = _choice("fit_check", fit_check, _FIT_CHECKS)
     if confirm_draws is not None:
         o.confirm_draws = int(confirm_draws)
     o.cell_qc, o.assignment_qc = int(bool(cell_qc)), int(bool(assignment_qc))
@@ -1029,10 +1087,14 @@ def sceptre(design, responses, assignments, guides, pairs, moi="low", control_gr
     inputs = (ctypes.byref(x), ctypes.byref(y), ctypes.byref(g), g.cols, ids, targets,
               nt.ctypes.data_as(_int_p))
     listed = (len(pairs), pair_responses, pair_targets, kinds.ctypes.data_as(_int_p), ctypes.byref(o))
+    call, grid_call = lib.rapidglm_sceptre, lib.rapidglm_sceptre_grid
+    if lib.api_version >= 7:
+        listed += (backend, int(gasperini_tier2))
+        call, grid_call = lib.rapidglm_sceptre_ex, lib.rapidglm_sceptre_grid_ex
     kind_names = list(_PAIR_KINDS)
     tally = None
     if _grid is None:
-        frame = _call(lib.rapidglm_sceptre, *inputs, *listed)
+        frame = _call(call, *inputs, *listed)
     else:
         discovery, discovery_keep = _texts(_grid[0])
         negative, negative_keep = _texts(_grid[1])
@@ -1041,13 +1103,14 @@ def sceptre(design, responses, assignments, guides, pairs, moi="low", control_gr
             raise ValueError("grid_responses is empty; None requests every response")
         grid_responses, gr = _sizes(None if columns is None else columns_of(pd.Series(columns)),
                                     name="grid responses")
-        frame, tally = _call(lib.rapidglm_sceptre_grid, *inputs, len(discovery_keep), discovery,
+        frame, tally = _call(grid_call, *inputs, len(discovery_keep), discovery,
                              len(negative_keep), negative, 0 if gr is None else gr.size, grid_responses,
                              *listed, tables=2)
         del discovery_keep, negative_keep, gr
         tally["kind"] = [kind_names[int(k)] for k in tally["kind"]]
     del xa, ya, ga, ids_keep, targets_keep, pr, pt_keep, keep
     _crt_draw_used(frame)
+    frame.attrs["device_used"] = ("cpu", "cuda")[int(frame.attrs.get("device_used", 0))]
     frame["kind"] = [kind_names[int(k)] for k in frame["kind"]]
     frame = _index(frame, "response", names)
     return frame if _grid is None else (frame, tally)
@@ -1204,7 +1267,8 @@ def _qtl_used(frame):
 def qtl(phenotypes, phenotype_info, genotypes, variant_info, covariates=None, library_sizes=None,
         family="nb", window=1_000_000, permutations=1000, min_maf=0.0, nominal=False, seed=1, threads=1,
         permutation_precision="single", permutation_fits="lockstep", dispersion="ml", theta=None,
-        tolerance=None, ridge=None, max_iterations=None, robust=False, cox_reid=False, *, division=None):
+        tolerance=None, ridge=None, max_iterations=None, robust=False, cox_reid=False, *,
+        division=None, device="cpu"):
     """Cis-QTL mapping, as ``rapidglm qtl`` does it (docs/CLI.md): for each
     phenotype, the variants within ``window`` bases of it are tested one at a
     time against a covariate-only null model by the efficient score statistic,
@@ -1245,7 +1309,11 @@ def qtl(phenotypes, phenotype_info, genotypes, variant_info, covariates=None, li
     when no count-model refits are made). With ``nominal=True`` it returns
     ``(cis, pairs)``, the second a DataFrame with the columns of
     PREFIX.nominal.tsv: phenotype_id, variant, position, distance, statistic,
-    p_value, estimate, standard_error."""
+    p_value, estimate, standard_error.
+
+    device accepts "cpu" (default), "cuda" or "auto" with CPU fallback.
+    CUDA accelerates Gaussian (single precision) and NB permutations.
+    The result's attrs["device_used"] records the selected backend."""
     lib = _library()
     if lib.api_version < 5:
         raise OSError(f"librapidglm_c has C API version {lib.api_version}, qtl needs 5")
@@ -1304,8 +1372,9 @@ def qtl(phenotypes, phenotype_info, genotypes, variant_info, covariates=None, li
     o.min_maf = float(min_maf)
     o.permutation_precision = _choice("permutation_precision", permutation_precision, _QTL_PRECISIONS)
     o.permutation_fits = _choice("permutation_fits", permutation_fits, _QTL_FITS)
-    cis, pairs = _call(lib.rapidglm_qtl, ctypes.byref(p), ctypes.byref(g),
-                       None if cov is None else ctypes.byref(cov), sizes, ctypes.byref(o), tables=2)
+    cis, pairs = _application(lib, "rapidglm_qtl", device, ctypes.byref(p), ctypes.byref(g),
+                              None if cov is None else ctypes.byref(cov), sizes, ctypes.byref(o),
+                              tables=2)
     del yt, ids_keep, chrom_keep, start, end, calls, v_ids_keep, v_chrom_keep, position, alleles_keep
     del cova, sizes_keep, keep
     _qtl_used(cis)
