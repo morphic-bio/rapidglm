@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(rapidglm VERSION 1.7.0 LANGUAGES C CXX)
+project(rapidglm VERSION 1.8.0 LANGUAGES C CXX)
 set(RAPIDGLM_DIVISION_DEFAULT "slow" CACHE STRING "Default division mode: slow or fast (environment and explicit options override)")
 set_property(CACHE RAPIDGLM_DIVISION_DEFAULT PROPERTY STRINGS slow fast)
 if(NOT RAPIDGLM_DIVISION_DEFAULT STREQUAL "slow" AND NOT RAPIDGLM_DIVISION_DEFAULT STREQUAL "fast")
@@ -233,6 +233,9 @@ if(RAPIDGLM_GPU_NEWTON)
   target_include_directories(rapidglm_gpu_de PRIVATE benchmarks/gpu_newton)
   target_compile_definitions(rapidglm_gpu_de PRIVATE RAPIDGLM_DE_TRIAL)
   target_link_libraries(rapidglm_gpu_de PRIVATE rapidglm CUDA::cudart)
+  # An explicit component keeps the experimental CLI out of ordinary installs.
+  install(TARGETS rapidglm_gpu_de RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+          COMPONENT gpu_de EXCLUDE_FROM_ALL)
   add_executable(rapidglm_gpu_newton benchmarks/gpu_newton/bench.cpp)
   target_include_directories(rapidglm_gpu_newton PRIVATE src)
   target_link_libraries(rapidglm_gpu_newton PRIVATE rapidglm rapidglm_cuda_newton)

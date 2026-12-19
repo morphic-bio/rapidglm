@@ -8,6 +8,7 @@
 | OpenBLAS (or compatible BLAS/LAPACK) | optimized matrix kernels under LAPACK | BSD-3-Clause for OpenBLAS | linked dependency; thread-safe build with one internal worker for outer OpenMP |
 | C++17 standard library (host GCC libstdc++) | language runtime | GPL-3 with GCC Runtime Library Exception 3.1 | dynamically linked; exception permits MIT applications |
 | OpenMP (host GCC libgomp; optional) | parallel feature/test loops | GPL-3 with GCC Runtime Library Exception 3.1 | dynamically linked; optional scalar build |
+| NVIDIA CUDA Toolkit 12 (optional) | nvcc, CUDA runtime, cuBLAS and NVRTC for GPU builds | NVIDIA CUDA Toolkit license | system driver and runtime libraries required for the CUDA package |
 | CMake | build tooling | BSD-3-Clause | build only |
 | Python | validation orchestration | PSF-2.0 | validation only |
 | NumPy / SciPy | independent numeric checks | BSD-3-Clause | validation only |

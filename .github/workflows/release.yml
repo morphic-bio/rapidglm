@@ -1,9 +1,7 @@
 name: Release
 
-# Pushing a tag such as v1.2.0 builds and tests that commit, then publishes a
-# GitHub release with the header-only library (headers and CMake package) and a
-# Linux x86_64 CLI build, plus the source archive. A tag with a suffix, such as
-# v1.2.0-dev.1 or v1.2.0-rc.1, publishes a pre-release of that version.
+# The public tag builds independent CPU and CUDA archives. The runner needs
+# the driver stub for linking only. Device tests run on a local GPU before tagging.
 on:
   push:
     tags: ["v*"]
@@ -17,47 +15,43 @@ env:
 
 jobs:
   release:
+    if: github.repository == 'morphic-bio/rapidglm'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+      - name: Check the tag and all package versions
+        run: python3 scripts/check_release_version.py "$GITHUB_REF_NAME"
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake g++ libboost-dev liblapacke-dev libopenblas-pthread-dev
-      - name: Check the tag matches the project version
+      - name: Build and test the CPU release
         run: |
-          version=$(sed -n 's/^project(rapidglm VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
-          test "v$version" = "${GITHUB_REF_NAME%%-*}" || {
-            echo "tag $GITHUB_REF_NAME does not match CMake version $version"; exit 1; }
-          header=$(sed -n 's/.*version = "\([0-9.]*\)".*/\1/p' include/rapidglm/rapidglm.hpp)
-          test "$header" = "$version" || { echo "rapidglm.hpp version $header differs from CMake $version"; exit 1; }
-          grep -q "^Version: $version$" bindings/r/DESCRIPTION || { echo "R package version differs"; exit 1; }
-          grep -q "^__version__ = \"$version\"" bindings/python/rapidglm/__init__.py || { echo "Python version differs"; exit 1; }
-      - name: Build and test
-        run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_SKIP_INSTALL_RPATH=ON
           cmake --build build -j "$(nproc)"
           ctest --test-dir build --output-on-failure
           python3 tests/test_cli.py build/rapidglm
           scripts/check_external.sh
-      - name: Package
+      - name: Build the CUDA release
         run: |
-          name="rapidglm-${GITHUB_REF_NAME#v}"
-          mkdir -p dist
-          cmake --install build --prefix "stage/$name-linux-x86_64"
-          cp LICENSE README.md CHANGELOG.md DEPENDENCIES.md "stage/$name-linux-x86_64/"
-          tar -C stage -czf "dist/$name-linux-x86_64.tar.gz" "$name-linux-x86_64"
-          git archive --format=tar.gz --prefix="$name/" -o "dist/$name-source.tar.gz" HEAD
-          (cd dist && sha256sum * > SHA256SUMS)
+          toolkit="$RUNNER_TEMP/cuda"
+          scripts/release_cuda.sh "$toolkit"
+          cmake -S . -B build-gpu -DCMAKE_BUILD_TYPE=Release -DCMAKE_SKIP_INSTALL_RPATH=ON \
+            -DCUDAToolkit_ROOT="$toolkit" -DCMAKE_CUDA_COMPILER="$toolkit/bin/nvcc" \
+            -DCUDA_cuda_driver_LIBRARY="$toolkit/lib/stubs/libcuda.so" \
+            -DRAPIDGLM_CUDA_C_API=ON '-DCMAKE_CUDA_ARCHITECTURES=80;86;89;90'
+          cmake --build build-gpu -j 2 --target rapidglm_cli rapidglm_c rapidglm_c_static rapidglm_gpu_de
+      - name: Package and check library dependencies
+        run: scripts/package_release.sh "$GITHUB_REF_NAME" build build-gpu dist
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           prerelease=
           case "$GITHUB_REF_NAME" in *-*) prerelease=--prerelease ;; esac
-          gh release create "$GITHUB_REF_NAME" dist/* $prerelease --title "RapidGLM ${GITHUB_REF_NAME#v}" \
-            --notes "Header-only C++ library, C interface library (librapidglm_c), CMake package and Linux x86_64 CLI, built on Ubuntu 24.04 against system LAPACKE and pthread OpenBLAS (run with OPENBLAS_NUM_THREADS=1). Changes: CHANGELOG.md. Benchmarks and documentation: README.md. Python and R packages and a Dockerfile are in the source archive."
+          gh release create "$GITHUB_REF_NAME" --verify-tag dist/* $prerelease --title "RapidGLM ${GITHUB_REF_NAME#v}" \
+            --notes "Linux x86_64 CPU and optional CUDA 12 archives include the CLI, C API, C++ headers and CMake package. Built on Ubuntu 24.04 with LAPACKE and pthread OpenBLAS. Use OPENBLAS_NUM_THREADS=1. The CUDA archive requires a compatible NVIDIA driver and CUDA 12 runtime libraries including cuBLAS and NVRTC. The source archive includes Python, R and Rust bindings. See README.md and CHANGELOG.md."
 
   # Multi-arch container on ghcr.io, as for RapidMACS. Off until the public
   # release: set the repository variable PUBLISH_CONTAINER to "true" to enable.

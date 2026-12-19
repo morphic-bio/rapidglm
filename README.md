@@ -22,7 +22,8 @@ controls. Of these, 27,244,188 discovery pairs passed quality control.
 | RapidGLM, adaptive empirical counts | RTX 4080 | 22 min 3 s | 131× | 4,336 |
 | RapidGLM, adaptive empirical counts | RTX 6000 Ada | 13 min 55 s | 208× | 4,336 |
 
-Each row is one whole-screen run from process start through output. All speedups
+The RapidGLM timings come from development builds of the GPU workflows
+included in 1.8.0. Each row measures one run from start through output. All speedups
 use the same R SCEPTRE baseline. Only the 124× comparison used the same eight
 performance cores on the same workstation. The other runs used different cores
 or hosts. The adaptive benchmark counts draws directly, spends more draws near
@@ -36,15 +37,25 @@ Peak memory fell from 301.9 GiB to 38.8 GiB, a **7.8-fold reduction**.
 [Benchmark settings and agreement](docs/GPU_CRT.md) ·
 [Adaptive whole-screen benchmark](benchmarks/gpu_newton/adaptive_projection/README.md)
 
-## Try CUDA from source
+## CUDA in RapidGLM 1.8.0
 
-CUDA support is on `main`. The 1.7.0 release predates it. For a Linux workstation
-with the [CPU build dependencies](#building) and CUDA Toolkit 12, this example
-targets the three GPUs above. Use the architecture appropriate for your GPU.
+Choose the standard Linux x86_64 archive for CPU use. The separate
+`linux-x86_64-cuda12` archive adds CUDA support to `bin/rapidglm` and
+`lib/librapidglm_c.so` and includes the experimental bulk CLI
+`bin/rapidglm_gpu_de`. The static library in both archives is CPU-only.
+The CUDA build targets compute capabilities 8.0, 8.6, 8.9 and 9.0. It requires
+a compatible NVIDIA driver and CUDA 12 libraries (runtime, cuBLAS and NVRTC).
+Set `RAPIDGLM_C_LIBRARY` to the absolute path of the unpacked shared library
+when using the Python or R bindings from the matching source archive.
+
+To build from source, install the [CPU build dependencies](#building) and
+CUDA Toolkit 12. The example targets the three GPUs above. Choose the
+architecture for your GPU. The optional CPU optimizations used in the
+benchmarks can be enabled with `-DRAPIDGLM_NEWTON_TRIAL=ON`.
 
 ```sh
 cmake -S . -B build-gpu -DCMAKE_BUILD_TYPE=Release \
-  -DRAPIDGLM_CUDA_C_API=ON -DRAPIDGLM_NEWTON_TRIAL=ON -DCMAKE_CUDA_ARCHITECTURES=89
+  -DRAPIDGLM_CUDA_C_API=ON -DCMAKE_CUDA_ARCHITECTURES=89
 cmake --build build-gpu -j4 --target rapidglm_cli rapidglm_c rapidglm_gpu_de
 export RAPIDGLM_C_LIBRARY="$PWD/build-gpu/librapidglm_c.so"
 export PYTHONPATH="$PWD/bindings/python${PYTHONPATH:+:$PYTHONPATH}"
@@ -80,13 +91,13 @@ One library serves several interfaces:
 
 ## Earlier CPU benchmarks
 
-**CPU default on main.** The CLI, C++, C, R and Python interfaces
+**CPU SCEPTRE defaults changed in 1.8.0.** The CLI, C++, C, R and Python interfaces
 use shared draws per target and a KS check without extra confirmation where
 sharing is supported. This approximates SCEPTRE staging. Use `fit_check="strict"`
 to reproduce the previous independent-draw default with confirmation. The
 [CLI guide](docs/CLI.md) explains how the settings affect tail probabilities.
 
-The current released version is **1.7.0**. With its default options, its results are those of 1.6.0. 1.6.1 added cis-QTL mapping to the C interface and the R and Python packages, and the CRT-steps benchmark program. 1.7.0 adds shared permutations at low MOI through `reuse_draws`. The tables below report the completed 1.6.0 measurements.
+The tables below give the original 1.6.0 measurements. Versions 1.6.1 and 1.7.0 retained those CPU defaults. Version 1.7.0 introduced optional shared permutations at low MOI through `reuse_draws`.
 
 RapidGLM **1.6.0** measurements on development tag `v1.6.0-dev.2` (`4505ef6afaa00a38c5c871ae0e12d531c91ec1cf`). All 24 stages passed the timing audit; the release library is unchanged from the measured dev.2 source.
 
@@ -217,9 +228,10 @@ pull request:
   container's test suites;
 - checks formatting with clang-format 23.1.1.
 
-Pushing a tag `vX.Y.Z` that matches the CMake project version builds and tests
-it, then publishes a release with the headers, CMake package, libraries, a
-Linux CLI build and the source archive. Release notes are in
+The public release workflow checks each `vX.Y.Z` tag against CMake, C++,
+Python, R and Rust versions. It runs the CPU tests and checks library
+dependencies in both Linux x86_64 packages. Releases include the CPU and
+CUDA packages, source archive and SHA-256 checksums. Release notes are in
 [CHANGELOG.md](CHANGELOG.md). When the repository variable `PUBLISH_CONTAINER` is
 `true`, the release also pushes a multi-arch (amd64 and arm64) container to
 `ghcr.io`.
