@@ -34,6 +34,7 @@ In a separate **32-core CPU** comparison, RapidGLM with shared draws and a
 KS check took 50 minutes versus 11.6 hours for R SCEPTRE (**13.8× faster**).
 Peak memory fell from 301.9 GiB to 38.8 GiB, a **7.8-fold reduction**.
 
+[Use adaptive empirical screening in the CUDA CLI](docs/GPU_ADAPTIVE.md) ·
 [Benchmark settings and agreement](docs/GPU_CRT.md) ·
 [Adaptive whole-screen benchmark](benchmarks/gpu_newton/adaptive_projection/README.md)
 

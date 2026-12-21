@@ -1,5 +1,6 @@
 #pragma once
 #include "resampling.hpp"
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -76,18 +77,69 @@ struct CrtJob {
     const ResampleOptions *options;
     double statistic;
     bool discovery;
-#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
+#ifdef RAPIDGLM_GPU_ADAPTIVE
     std::size_t pair_index = 0;
 #endif
 };
-#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
-// The benchmark configures these between screening and confirmation.
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+// The adaptive workflow configures these between screening and confirmation.
 struct BoundaryPlan {
     enum Stage { off, select, confirm } stage = off;
     std::vector<std::size_t> checkpoints, min_count, budgets;
     std::vector<std::uint32_t> million;
 };
 inline BoundaryPlan boundary;
+inline bool direct_enabled = false;
+inline const char *cpu_reason = nullptr;
+
+// Keep both backends on identical pilot and confirmation stopping rules.
+inline bool continue_at(std::size_t index, bool discovery, std::size_t stage, std::uint32_t count,
+                        double p) {
+    const auto end = boundary.checkpoints.at(stage);
+    if (boundary.stage == BoundaryPlan::select)
+        return end < boundary.checkpoints.back() && count < boundary.min_count.at(stage);
+    const auto budget = boundary.budgets.at(index);
+    if (discovery && end == 999999)
+        boundary.million.at(index) = count;
+    require(budget >= end, "skipped confirmation checkpoint");
+    return end < budget && (discovery || end != 499 || p <= 0.02);
+}
+
+// Stream the same draw IDs through the ordinary CPU sampler when even
+// one device working set per worker cannot fit. Never restart a stage.
+inline ResampleResult host_adaptive(const BinaryScoreWorkspace &model, const Sampler &sampler,
+                                    const ResampleOptions &o, double observed, std::size_t index,
+                                    bool discovery) {
+    detail::BinaryDrawBatch draw(model, sampler);
+    const Stream stream{o.seed, o.test_id};
+    std::array<double, 256> scores;
+    std::uint32_t left = 0, right = 0;
+    std::size_t first = 0;
+    for (std::size_t stage = 0; stage < boundary.checkpoints.size(); ++stage) {
+        const auto end = boundary.checkpoints[stage];
+        while (first < end) {
+            const auto n = std::min(end - first, scores.size());
+            draw(stream, first, n, scores.data());
+            for (std::size_t i = 0; i < n; ++i) {
+                require(std::isfinite(scores[i]), "nonfinite null statistic");
+                left += scores[i] <= observed;
+                right += scores[i] >= observed;
+            }
+            first += n;
+        }
+        const auto count = std::min(left, right);
+        const auto p = std::min(1., 2 * ((count + 1.) / (end + 1.)));
+        if (!continue_at(index, discovery, stage, count, p)) {
+            ResampleResult r;
+            r.valid = true;
+            r.statistic = observed;
+            r.draws = end;
+            r.p_value = p;
+            return r;
+        }
+    }
+    throw std::logic_error("missing final adaptive checkpoint");
+}
 #endif
 struct CrtCache;
 using CrtTableGroup = std::vector<const detail::HazardLine *>;

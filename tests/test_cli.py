@@ -804,6 +804,120 @@ class CLI(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("holds a run with other inputs", result.stderr)
 
+    def test_pareto_control_fit_and_frozen_application(self):
+        fixture = self.screen()
+        # The four synthetic targets stand in for designated proxy controls.
+        # NT is deliberately held out of fitting. This is a software fixture.
+        controls = self.file("folds.tsv", "target\tfold\nT0\t1\nT1\t2\nT2\t1\nT3\t2\n")
+        training = [p for p in fixture["pairs"] if p[1] != "NT"]
+        config = dict(fixture["config"], budgets=[499, 4999, 19999], screen=.02,
+                      alpha=.1, confirm_draws=0, threads=2, crt_draw="direct", fit_check="strict")
+        panel = dict(config, pairs=self.pairs_file("proxy.tsv", training),
+                     pareto_controls=controls)
+        result, trained, log = self.sceptre_run("train", panel)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(log["pareto"]["mode"], "train")
+        rule = self.root / "train.pareto.json"
+        frozen = json.loads(rule.read_text())
+        self.assertEqual(frozen["tested"], 19)
+        self.assertEqual(len(frozen["grid"]), 108)
+        self.assertEqual(len(frozen["cross_validation"]), 2)
+        self.assertEqual(sum(f["held_pairs"] for f in frozen["cross_validation"]), 19)
+        for fold in frozen["cross_validation"]:
+            self.assertEqual(fold["train_pairs"] + fold["held_pairs"], frozen["tested"])
+            self.assertEqual(len(fold["held_hits"]), len(frozen["levels"]))
+            self.assertLessEqual(fold["held_fitted"], fold["held_pairs"])
+        self.assertEqual(frozen["controls_sha1"], hashlib.sha1(pathlib.Path(controls).read_bytes()).hexdigest())
+        winner = min(frozen["grid"], key=lambda row: (
+            row["loss"], row["scale_multiplier"], row["shape_addition"], row["q"]))
+        for key in ("q", "scale_multiplier", "shape_addition"):
+            self.assertEqual(winner[key], frozen[key])
+        proc, _, _ = self.sceptre_run("serial", panel, threads=1, batch_scoring=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(frozen, json.loads((self.root / "serial.pareto.json").read_text()))
+        proc, native, native_log = self.sceptre_run("native", config)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("pareto", native_log)
+        self.assertNotIn("p_native", native[0])
+        proc, rows, meta = self.sceptre_run("apply", config, pareto_rule=str(rule))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(meta["pareto"]["mode"], "apply")
+        self.assertEqual(meta["family_size"], native_log["family_size"])
+        self.assertTrue(any(r["pareto_status"] == "pareto" and
+                            r["p_value"] != r["p_native"] for r in rows))
+        for x, y in zip(native, rows):
+            self.assertEqual(x["p_value"], y["p_native"])
+            for col in ("draws", "statistic", "status", "target", "response", "kind"):
+                self.assertEqual(x[col], y[col])
+            if y["pareto_status"] == "native" or y["pareto_status"].endswith("_fallback"):
+                self.assertEqual(y["p_native"], y["p_value"])
+        for k in ("0", "1", "2"):
+            family = sorted([r for r in rows if r["kind"] == k and r["status"] == "ok"],
+                            key=lambda r: float(r["p_value"]))
+            adjusted = 1.
+            for index in range(len(family), 0, -1):
+                row = family[index - 1]
+                adjusted = min(adjusted, float(row["p_value"]) * len(family) / index)
+                self.assertAlmostEqual(adjusted, float(row["adjusted_p"]), places=13)
+        check = dict(config, pareto_rule=str(rule), checkpoint_dir=str(self.root / "ck"),
+                     tile_targets=2)
+        proc, tiled, _ = self.sceptre_run("tiled", check)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(rows, tiled)
+        # The content of a frozen rule is part of the tile fingerprint.
+        rule.write_text(json.dumps(dict(frozen, shape_addition=.025 if frozen["shape_addition"] == 0 else 0)))
+        proc, _, _ = self.sceptre_run("changed", check)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("holds a run with other inputs", proc.stderr)
+
+    def test_pareto_negative_controls_keep_native_results(self):
+        fixture = self.screen()
+        config = dict(fixture["config"], budgets=[499, 4999, 19999], screen=.02,
+                      confirm_draws=0, crt_draw="direct", threads=2, approximation="no_approximation")
+        # Treat the synthetic guide groups as non-targeting. Reserve NT for
+        # a separate run so it cannot influence the frozen settings.
+        guides = pathlib.Path(config["guides"])
+        guides.write_text(guides.read_text().replace("\t0\n", "\t1\n"))
+        pairs = [(g, t, "negative") for g, t, _ in fixture["pairs"] if t != "NT"]
+        config["pairs"] = self.pairs_file("negative.tsv", pairs)
+        controls = self.file("folds.tsv", "target\tfold\nT0\t1\nT1\t2\nT2\t1\nT3\t2\n")
+        proc, native, _ = self.sceptre_run("plain", config)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        proc, train, _ = self.sceptre_run("panel", config, pareto_controls=controls)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(native, train)
+        rule = self.root / "panel.pareto.json"
+        frozen = json.loads(rule.read_text())
+        self.assertEqual(frozen["tested"], sum(row["status"] == "ok" for row in native))
+        held = self.pairs_file("held.tsv", [p for p in fixture["pairs"] if p[1] == "NT"])
+        proc, rows, _ = self.sceptre_run("held", config, pairs=held, pareto_rule=str(rule))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(rows)
+        self.assertTrue(all(row["target"] == "NT" for row in rows))
+
+    def test_pareto_rejects_unusable_controls_and_rules(self):
+        fixture = self.screen()
+        controls = self.file("folds.tsv", "target\tfold\nT0\t0\nT1\t1\n")
+        config = dict(fixture["config"], fit_check="strict")
+        bad = self.file("bad_rule.json", '{"q":0.95}')
+        duplicate = self.file("duplicate.tsv", "target\tfold\nT0\t0\nT0\t1\n")
+        for extra, message in [
+            (dict(pareto_rule=bad), "frozen Pareto rule"),
+            (dict(pareto_rule=bad, pareto_controls=controls), "exactly one"),
+            (dict(pareto_controls=duplicate), "duplicate Pareto control"),
+            (dict(pareto_controls=controls), "only designated control"),
+            (dict(pareto_controls=controls, moi="low"), "high-MOI"),
+            (dict(pareto_controls=controls, fit_check="ks"), "high-MOI"),
+            (dict(pareto_controls=controls, checkpoint_dir=str(self.root / "ck")), "explicit control panel"),
+            (dict(pareto_controls=controls,
+                  pairs=self.pairs_file("small.tsv", [(0, "T0", "discovery"), (1, "T1", "discovery")]),
+                  confirm_draws=0), "no usable Pareto tails"),
+        ]:
+            proc, _, _ = self.sceptre_run("bad", config, **extra)
+            self.assertNotEqual(proc.returncode, 0, extra)
+            self.assertIn(message, proc.stderr)
+            self.assertFalse((self.root / "bad.pareto.json").exists())
+
     def test_sceptre_streams_are_keyed_by_identity(self):
         screen = self.screen()
         config = dict(screen["config"], reuse_draws=False)

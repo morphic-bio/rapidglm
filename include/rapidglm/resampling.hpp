@@ -615,6 +615,7 @@ enum class CrtDraw {
 #ifdef RAPIDGLM_CUDA_TRIAL
     hazard_philox,
     alias_philox,
+    alias_philox_direct, // upload per-cell probabilities for the direct fallback
 #endif
 };
 // How a skew-normal fit to the null statistics is accepted. ks: its
@@ -681,6 +682,8 @@ inline const ExponentialZiggurat &exponential_ziggurat() {
 struct HazardLine {
 #ifdef RAPIDGLM_CUDA_TRIAL
     AliasTable alias;
+    HazardLine() = default;
+    bool direct_probabilities = false; // end holds raw probabilities in this case
 #endif
     Vector end; // end[i]: the line's length through observation i
     std::vector<std::uint32_t>
@@ -781,7 +784,8 @@ inline constexpr std::size_t crt_sampler_bytes_per_observation = 12;
 inline std::size_t crt_sampler_bytes(std::size_t n, [[maybe_unused]] CrtDraw method) {
     const auto ordinary = crt_sampler_bytes_per_observation * n;
 #ifdef RAPIDGLM_CUDA_TRIAL
-    if (method == CrtDraw::alias_philox && n && n <= detail::AliasTable::max_cells)
+    if ((method == CrtDraw::alias_philox || method == CrtDraw::alias_philox_direct) && n &&
+        n <= detail::AliasTable::max_cells)
         return std::max(ordinary, sizeof(std::uint64_t) *
                                       (detail::AliasTable::counts + detail::AliasTable::slots(n)));
 #endif
@@ -798,7 +802,25 @@ inline Sampler crt_sampler(Vector probabilities, CrtDraw method = CrtDraw::hazar
         require(std::isfinite(p) && p >= 0 && p <= 1, "invalid CRT probability");
         expected += p;
     }
-    const auto direct = [](Vector p) {
+    const auto direct = [&](Vector p) -> Sampler {
+#ifdef RAPIDGLM_CUDA_TRIAL
+        if (method == CrtDraw::alias_philox_direct) {
+            require(!p.empty() && p.size() <= detail::AliasTable::max_cells,
+                    "invalid GPU direct sampler size");
+            auto line = std::make_shared<detail::HazardLine>();
+            line->direct_probabilities = true;
+            line->buckets = p.size();
+            line->end = std::move(p);
+            Sampler sampler([line](CounterRng &rng, std::vector<std::size_t> &out) {
+                out.clear();
+                for (std::size_t i = 0; i < line->end.size(); ++i)
+                    if (rng.uniform() < line->end[i])
+                        out.push_back(i);
+            });
+            sampler.hazard = line;
+            return sampler;
+        }
+#endif
         return [p = std::move(p)](CounterRng &rng, std::vector<std::size_t> &out) {
             out.clear();
             for (std::size_t i = 0; i < p.size(); ++i)
@@ -812,7 +834,7 @@ inline Sampler crt_sampler(Vector probabilities, CrtDraw method = CrtDraw::hazar
             "too many observations for the sparse CRT samplers");
     bool hazard = method == CrtDraw::hazard && aes;
 #ifdef RAPIDGLM_CUDA_TRIAL
-    if (method == CrtDraw::alias_philox) {
+    if (method == CrtDraw::alias_philox || method == CrtDraw::alias_philox_direct) {
         auto line = std::make_shared<detail::HazardLine>(probabilities, false);
         if (4 * line->total >= probabilities.size() || !line->alias.build(line->end))
             return direct(std::move(probabilities));
@@ -1245,6 +1267,7 @@ struct ResampleResult {
     std::size_t draws = 0;
     bool valid = false, used_approximation = false;
     Vector null_statistics;
+    bool sequential_stop = false;
 };
 inline double empirical_tail(const Vector &null, double observed, Side side) {
     require(!null.empty() && std::isfinite(observed), "invalid empirical tail input");
@@ -1571,6 +1594,7 @@ class NullStages {
                                             : std::min(1.0, 2 * hd / std::max(at_below, at_above));
         out_.p_value = std::max(p, stage_p(h));
         out_.draws = decided_at_;
+        out_.sequential_stop = true;
         out_.valid = true;
         if (o_.retain_null) {
             null_.resize(decided_at_);

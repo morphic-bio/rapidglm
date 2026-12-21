@@ -31,7 +31,8 @@ export STUDY_EFFECT_BATCH=96
 Use [adaptive.json](adaptive.json) with explicit pairs. Paths are relative
 to the working directory. The separate [fitted.json](fitted.json) works with
 the standard CUDA CLI and the same inputs. The benchmark executable requires
-`confirmation_seed`, and the standard CLI rejects this setting.
+`confirmation_seed`. The standard CUDA CLI accepts it with
+[`adaptive_empirical`](../../../docs/GPU_ADAPTIVE.md).
 
 ## Sampling and output
 

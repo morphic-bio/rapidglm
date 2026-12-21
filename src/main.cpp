@@ -1,5 +1,6 @@
 #include "edger_cli.hpp"
 #include "io.hpp"
+#include "pareto_cli.hpp"
 #include "qtl_cli.hpp"
 #include "tiles.hpp"
 #ifdef RAPIDGLM_CUDA_TRIAL
@@ -16,8 +17,8 @@
 #include <unistd.h>
 using namespace rapidglm;
 namespace io = rapidglm::cli;
-#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
-#include "adaptive_projection/screen.hpp"
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+#include "gpu_adaptive.hpp"
 #endif
 int main(int argc, char **argv) {
     try {
@@ -125,20 +126,52 @@ int main(int argc, char **argv) {
         std::istringstream config_stream(config_text);
         boost::property_tree::read_json(config_stream, config);
 #ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
-        require(command == "sceptre" && gpu_crt && config.count("confirmation_seed") &&
-                    !config.get<bool>("gasperini_tier2", false),
-                "adaptive benchmark requires sceptre, RAPIDGLM_GPU=crt and confirmation_seed");
+        const bool adaptive = true;
 #else
-        require(!config.count("confirmation_seed"),
-                "confirmation_seed requires the separate rapidglm_gpu_adaptive benchmark");
+        const bool adaptive = config.get<bool>("adaptive_empirical", false);
 #endif
+        const bool gpu_direct = config.get<bool>("gpu_direct", adaptive);
         const bool tier2 = config.get<bool>("gasperini_tier2", false);
+        require(!gpu_direct || (command == "sceptre" && gpu_crt && !tier2),
+                "gpu_direct requires sceptre and RAPIDGLM_GPU=crt without gasperini_tier2");
+        require(!adaptive || (gpu_direct && config.count("confirmation_seed") &&
+                              config.count("prior_m") && config.count("prior_r")),
+                "adaptive_empirical requires gpu_direct, confirmation_seed, prior_m and prior_r");
+        require(adaptive || (!config.count("confirmation_seed") && !config.count("prior_m") &&
+                             !config.count("prior_r")),
+                "confirmation_seed and planning values require adaptive_empirical");
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+        gpu_trial::direct_enabled = gpu_direct;
+#endif
         require(!tier2 || gpu_crt, "gasperini_tier2 requires RAPIDGLM_GPU=crt");
+        const bool train_pareto = config.count("pareto_controls");
+        const bool apply_pareto = config.count("pareto_rule");
+        std::unique_ptr<ParetoCalibration> training;
+        std::optional<ParetoRule> frozen;
+        if (train_pareto || apply_pareto) {
+            require(command == "sceptre", "Pareto is a sceptre option");
+            require(!adaptive && !tier2,
+                    "Pareto fitting requires the ordinary score-return workflow");
+            require(config.count("pareto_controls") + config.count("pareto_rule") == 1,
+                    "supply exactly one of pareto_controls and pareto_rule");
+            if (train_pareto) {
+                require(!config.count("targets") && !config.count("checkpoint_dir"),
+                        "fit Pareto settings on a single explicit control panel");
+                training = std::make_unique<ParetoCalibration>(
+                    io::read_pareto_controls(config.get<std::string>("pareto_controls")));
+            } else
+                frozen = io::read_pareto_rule(config.get<std::string>("pareto_rule"));
+        }
         const vmath::DivisionScope division(
             config.count("division") ? vmath::parse_division(config.get<std::string>("division"))
                                      : DivisionMode::inherit);
         std::map<std::string, std::string> hashes;
         hashes[argv[2]] = io::file_sha1(argv[2]);
+        for (const auto key : {"pareto_controls", "pareto_rule"})
+            if (config.count(key)) {
+                const auto path = config.get<std::string>(key);
+                hashes[path] = io::file_sha1(path);
+            }
         if (command == "qtl")
             return io::run_qtl(config, argv[2], hashes, start);
         if (command == "edger-ql")
@@ -264,7 +297,7 @@ int main(int argc, char **argv) {
                                                                                           : "lr");
         const auto effect_fits = config.get<std::string>("effect_fits", "significant");
         const auto crt_draw =
-            config.get<std::string>("crt_draw", tier2 ? "alias_philox" : "hazard");
+            config.get<std::string>("crt_draw", tier2 || gpu_direct ? "alias_philox" : "hazard");
         std::string approx;
         std::vector<std::size_t> resolved_budgets;
         bool reuse_draws = false;
@@ -472,10 +505,10 @@ int main(int argc, char **argv) {
             auto guide_table = io::read_table(config.get<std::string>("guides"));
             // With a grid request the listed pairs are optional (positive controls, say).
             const auto pair_table =
-#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
-                config.count("confirmation_seed") ||
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+                adaptive ||
 #endif
-                        grid_request && config.get<std::string>("pairs", "").empty()
+                        (grid_request && config.get<std::string>("pairs", "").empty())
                     ? std::vector<std::vector<std::string>>({{"response", "target", "kind"}})
                     : io::read_table(config.get<std::string>("pairs"));
             require(guide_table[0] == std::vector<std::string>({"id", "target", "non_targeting"}),
@@ -502,6 +535,8 @@ int main(int argc, char **argv) {
                                                       : PairKind::discovery});
             }
             SceptreOptions o;
+            o.pareto_controls = training.get();
+            o.pareto_rule = frozen;
             o.model = options;
             o.null_model = null_model == "sceptre" ? FitMethod::sceptre_null : FitMethod::direct;
             o.threads = threads;
@@ -522,7 +557,7 @@ int main(int argc, char **argv) {
                 require(o.crt, "alias_philox requires CRT resampling");
                 require(gpu_trial::crt_mode == gpu_trial::CrtMode::original,
                         "alias_philox selects the fused kernel, unset RAPIDGLM_GPU_CRT");
-                o.crt_draw = CrtDraw::alias_philox;
+                o.crt_draw = gpu_direct ? CrtDraw::alias_philox_direct : CrtDraw::alias_philox;
                 gpu_trial::philox_hazard = true;
                 if (gpu_trial::mode == gpu_trial::Mode::crt)
                     gpu_trial::crt_mode = gpu_trial::CrtMode::fused;
@@ -577,7 +612,7 @@ int main(int argc, char **argv) {
                 if (o.resampling.approximate)
                     o.resampling.fit_check = FitCheck::strict;
                 else {
-                    o.resampling.budgets = {499, 4999999};
+                    o.resampling.budgets = {499, adaptive ? 199999u : 4999999u};
 #ifdef RAPIDGLM_CUDA_TRIAL
                     // Packed hazard preserves the CPU stream and counts on the device.
                     if (crt_draw == "hazard" && gpu_trial::crt_mode == gpu_trial::CrtMode::original)
@@ -598,7 +633,7 @@ int main(int argc, char **argv) {
                     o.resampling.budgets.push_back(v.second.get_value<std::size_t>());
             }
             resolved_budgets = o.resampling.budgets;
-            o.resampling.screen = config.get<double>("screen", o.resampling.screen);
+            o.resampling.screen = config.get<double>("screen", adaptive ? 0. : o.resampling.screen);
             screen = o.resampling.screen;
             o.resampling.confirm = io::confirm_draws(config, o.resampling);
             confirm = o.resampling.confirm;
@@ -629,6 +664,17 @@ int main(int argc, char **argv) {
             o.shared_screen = shared_screen;
             reuse_draws = o.reuse_by_target();
 #ifdef RAPIDGLM_CUDA_TRIAL
+            if (gpu_direct) {
+                require(o.high_moi && !o.resampling.approximate && !reuse_draws &&
+                            !sequential_screen && !shared_screen && !early_stop_p &&
+                            batch_scoring && crt_draw == "alias_philox" &&
+                            gpu_trial::crt_tuning.counts && !o.resampling.confirm,
+                        "gpu_direct requires independent high-MOI alias_philox empirical "
+                        "device counts");
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+                t3::plan_device(design, o);
+#endif
+            }
             if (tier2) {
                 require(o.high_moi && !o.resampling.approximate && !reuse_draws &&
                             !sequential_screen && !shared_screen && !early_stop_p &&
@@ -728,13 +774,23 @@ int main(int argc, char **argv) {
             }
             SceptreResult result;
             const auto checkpoint = config.get<std::string>("checkpoint_dir", "");
-#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
-            if (config.count("confirmation_seed")) {
-                require(count_matrix && !grid_request && checkpoint.empty(),
-                        "T3 requires explicit pairs and counts");
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+            if (adaptive) {
+                for (const char *key : {"phase", "tile", "tile_targets", "tile_responses"})
+                    io::require(!config.count(key),
+                                std::string(key) + " incompatible with adaptive_empirical");
+                require(count_matrix && !grid_request && checkpoint.empty() && screen == 0 &&
+                            resolved_budgets == std::vector<std::size_t>{499, 199999} &&
+                            !o.family_size[0] && !o.family_size[1] && !o.family_size[2],
+                        "adaptive_empirical requires explicit pairs, a count matrix, "
+                        "no family override, no checkpoint_dir and adaptive budgets");
                 std::size_t excluded = 0;
+                const auto call_start = std::chrono::steady_clock::now();
                 result =
                     t3::run(config, prefix, design, counts, assignments, guides, qc, o, excluded);
+                sceptre_call_seconds =
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - call_start)
+                        .count();
                 failures += excluded;
                 samplers_cached = result.samplers_cached;
                 samplers_rebuilt = result.samplers_rebuilt;
@@ -844,7 +900,11 @@ int main(int argc, char **argv) {
                 result = std::move(*merged);
             }
             warn_samplers(samplers_rebuilt);
-            io::pair_table(out, result.tests);
+            if (training)
+                io::write_pareto_rule(prefix + ".pareto.json", *training,
+                                      hashes.at(config.get<std::string>("pareto_controls")),
+                                      hashes.at(config.get<std::string>("pairs")));
+            io::pair_table(out, result.tests, apply_pareto);
             retained = result.retained_cells;
             calibration = result.calibration_rejections;
             power = result.power_rejections;
@@ -942,6 +1002,11 @@ int main(int argc, char **argv) {
                    << sceptre_call_seconds;
         if (bulk_call_seconds >= 0)
             record << ",\n  \"bulk_call_seconds\": " << std::setprecision(17) << bulk_call_seconds;
+        if (training || frozen) {
+            record << ",\n  \"pareto\": {\"mode\":\"" << (training ? "train" : "apply") << "\",";
+            io::rule_fields(record, training ? training->rule() : *frozen);
+            record << "}";
+        }
 #ifdef RAPIDGLM_LAPACK_SOLVES
         record << ",\n  \"lapack_solves\": true";
 #else
@@ -953,6 +1018,11 @@ int main(int argc, char **argv) {
         io::quoted(record, vmath::division_name());
 #ifdef RAPIDGLM_CUDA_TRIAL
         gpu_trial::write_record(record);
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+        if (gpu_trial::cpu_reason)
+            record << ",\n  \"gpu_trial\": {\"mode\": \"cpu\", \"fallback\": \""
+                   << gpu_trial::cpu_reason << "\", \"crt_draws\": 0, \"device_counted_pairs\": 0}";
+#endif
 #endif
         record << ",\n  \"parameters\": ";
         record << config_text;
@@ -1067,8 +1137,16 @@ int main(int argc, char **argv) {
                        << ", \"computed_seconds\": " << std::setprecision(6)
                        << tiled->computed_seconds << ", \"tile_targets\": " << tiled->tile_targets
                        << ", \"tile_responses\": " << tiled->tile_responses << "}";
+            if (gpu_direct)
+                record << ",\n  \"gpu_direct\": true";
+            if (adaptive)
+                record << ",\n  \"confirmation_seed\": "
+                       << config.get<std::uint64_t>("confirmation_seed")
+                       << ",\n  \"prior_m\": " << config.get<std::size_t>("prior_m")
+                       << ",\n  \"prior_r\": " << config.get<std::size_t>("prior_r");
             record << ",\n  \"resampling_policy\": "
-                   << (tier2        ? "\"gasperini_tier2\""
+                   << (adaptive     ? "\"adaptive_empirical\""
+                       : tier2      ? "\"gasperini_tier2\""
                        : screen > 0 ? "\"empirical_screen\""
                                     : "\"rapidglm\"")
                    << ",\n  \"screen\": " << screen;

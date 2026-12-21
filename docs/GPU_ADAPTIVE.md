@@ -1,0 +1,121 @@
+# Adaptive empirical SCEPTRE on a GPU
+
+The CUDA CLI can spend most of its draws on candidate associations and
+estimate their p-values using an independent random stream. This is an
+opt-in mode of `rapidglm sceptre`. The ordinary CPU and GPU defaults stay
+the same. The C, Python and R interfaces do not expose this mode.
+
+## Run
+
+Build the [CUDA CLI](../README.md#cuda-in-rapidglm-180). Start with a
+[high-MOI SCEPTRE configuration](CLI.md) containing a count matrix,
+design, assignments, guides, an explicit pair list and a fresh output
+prefix. Add these fields, replacing the example planning values with
+estimates specified before looking at this screen.
+
+```json
+{
+  "moi": "high",
+  "adaptive_empirical": true,
+  "prior_m": 100000,
+  "prior_r": 100,
+  "alpha": 0.1,
+  "seed": 123,
+  "confirmation_seed": 456
+}
+```
+
+```sh
+RAPIDGLM_GPU=crt build-gpu/rapidglm sceptre config.json
+```
+
+Use positive integers for the expected number of eligible discovery tests
+(`prior_m`) and expected discoveries (`prior_r`), with
+`prior_r <= prior_m <= 4294967295`. Use distinct seeds and
+`0 < alpha <= 0.5`. The planning values influence routing and depth.
+Actual eligibility determines the adjustment denominator. An overly
+aggressive screen can miss associations. Compare with fixed-depth draws
+on a representative panel before choosing a plan.
+
+The mode requires two-sided high-MOI CRTs with complement controls,
+union guide integration, identity stream keys, independent draws, device
+tail counts, batch scoring, empirical p-values, significant-only effect
+fits and BH over the tested family. Leave `RAPIDGLM_GPU_CRT` unset.
+Omit custom budgets and screening options. The recorded base budgets
+`[499, 199999]` apply to controls. Discovery depths appear in the plan
+and routing files. Tier 2, grid generation, family overrides, tiled runs,
+resume and fitted tails are incompatible. The device path supports at
+most six design columns and one million cells.
+
+## Which draws count
+
+1. Set the planning threshold to `alpha * prior_r / prior_m`. Screen
+   pairs with the first seed. At each checkpoint, stop if the smaller
+   empirical tail reaches the binomial cutoff recorded in `.rule.tsv`.
+   The pilot cap is between 199,999 and 4,999,999 draws.
+2. Use pilot survivors and the full discovery denominator to estimate
+   the BH cutoff. Use the planning threshold if the pilot resolves no
+   rejections. Freeze the candidate list and each candidate's budget.
+3. Start a new stream with `confirmation_seed`. Each candidate gets
+   999,999 to 9,999,999 draws. Only this stream contributes to the
+   reported discovery p-values. Each two-sided p-value is twice the
+   smaller inclusive tail count plus the add-one correction, i.e.
+   `min(1, 2 * (smaller_count + 1) / (draws + 1))`. Apply BH with the
+   full number passing pair QC. Unselected pairs contribute no
+   rejections. Controls have separate families and a 499-draw screen
+   at 0.02 followed by up to 199,999 total draws.
+
+## Inspect a run
+
+- `.tsv` contains promoted discoveries and controls. It omits screened
+  discoveries. Use the original pair list and `.route.tsv` to identify
+  candidates. Indices count only discovery rows, starting at zero.
+- `.failed.tsv` records discovery pairs excluded at QC or without a
+  successful pilot fit. A fit failure after QC retains its place in BH
+  and has no p-value. Check this file and the control statuses before
+  interpreting a short result table.
+- `.plan.tsv`, `.rule.tsv`, `.route.tsv` and `.million.tsv` give depth
+  choices, pilot stopping counts, routed pairs and tail counts at
+  999,999 confirmation draws. `.screen.bin` holds one native record per
+  discovery, comprising two uint32 values (pilot draws and smaller
+  count inferred from the capped p-value) and one double (statistic).
+  A zero draw count means the pilot did not yield a test.
+- `.run.json` records seeds, planning values, family sizes and GPU
+  counters. The pilot and confirmation each count as a device test.
+  The default working directory is `<output>.blocks`. Set `block_cache`
+  to a different fresh or empty directory if necessary. The default
+  `block_width` is `auto`.
+
+## Direct Bernoulli draws for common targets
+
+Adaptive mode enables `gpu_direct`. This can also be selected alone on
+the CUDA CLI for independent empirical high-MOI runs with user-chosen
+budgets. Both modes select `alias_philox`. A sparse target uses a compact
+alias table. If the expected number of positives reaches one sixteenth
+of cells, or an alias table cannot represent the distribution, the GPU
+samples a Bernoulli variable for every cell using the host direct
+sampler's Philox stream. Cells are summed again in order near a tie.
+`gpu_trial.direct_counted_pairs` records how many device tests used this
+path. Null and assignment fits can still require CPU retries.
+
+Before starting either mode the CUDA CLI checks the kernel limits and
+estimates the space for worker buffers, streamed tables and fitting.
+When the design exceeds the kernel limits or the estimated working set
+exceeds free memory, the CLI runs the same procedure on the CPU. It
+retains the seeds, pilot thresholds, confirmation depths and BH family.
+Check `gpu_trial.mode` for `cpu` and `gpu_trial.fallback` for
+`kernel_limits` or `insufficient_workspace`. The `gpu_direct` field
+records the request. For testing, `RAPIDGLM_GPU_WORKSPACE_MB` caps
+the free memory used in the estimate. Setting it to zero selects the
+CPU. The separate alias-cache limit controls table streaming. The
+memory check cannot reserve the device. Allocation failures after
+the check still stop the run.
+
+Counted p-values use the same inclusive tails on both devices. The GPU
+accumulates scores in parallel and revisits near ties in cell order.
+Small rounding differences in individual scores can propagate through
+an optional Pareto fit on fixed-budget runs.
+
+The [Gasperini benchmark](../benchmarks/gpu_newton/adaptive_projection/README.md)
+also provides study-specific GPU effect fits and restart support.
+The general CLI uses the ordinary effect estimator.

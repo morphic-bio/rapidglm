@@ -355,7 +355,10 @@ at 499 draws and continues pairs at or below 0.02 to 4,999,999 total draws.
 Explicit budgets replace both depths. Use `approximation: "skew_normal"` to
 request the prior strict GPU mode, or name a fit check explicitly.
 The record's `approximation` field determines whether `fit_check` is used.
-The [GPU guide](GPU_CRT.md) describes the additional Gasperini Tier 2 stops.
+Set `adaptive_empirical` for [independent screening and confirmation](GPU_ADAPTIVE.md)
+with `prior_m`, `prior_r` and a distinct `confirmation_seed`. This also enables
+`gpu_direct` for common targets. The [GPU guide](GPU_CRT.md) describes the
+additional Gasperini Tier 2 stops.
 
 Parameters: `moi` (`low`/`high`), `control_group` (`nt_cells`/`complement`),
 `resampling_mechanism` (`permutations`/`crt`), `integration`
@@ -513,6 +516,99 @@ per treated cell per draw per target and stage (the first stage only with
 cell-major copy (METHODS.md, Resampling); stages over the budget are drawn again
 from the same stream, so results do not depend on it. The run record states
 `reuse_draws`, `shared_screen`, `sequential_screen` and `early_stop_p`.
+
+### Optional Pareto tails
+
+The high-MOI workflow can learn three tail settings from a panel of controls
+and reuse them for a screen. Each tested pair still has its own fitted tails.
+Use a two-sided CRT with complement controls and union integration.
+Choose `approximation: "no_approximation"` for counted p-values or
+`approximation: "skew_normal"` with `fit_check: "strict"` for fitted tails.
+The CPU KS default does not qualify. The CUDA CLI returns the null scores
+to the host for fitting, so device tail counters stay at zero. With counted
+p-values, `gpu_direct` also works for common targets. The adaptive and
+Gasperini Tier 2 screens have their own stopping rules and cannot be combined
+with Pareto fitting. Leave both Pareto keys out for the ordinary workflow.
+
+**Fit on controls.** Choose null pairs and assign whole targets to folds before
+looking at the results. Use an explicit `pairs` file containing only these
+controls. Use `negative` for non-targeting guides. If using a prespecified
+proxy null with targeting guides, the pair kind is `discovery`. The software
+checks membership in the panel but cannot establish that a proxy is null.
+Exclude actual discovery pairs and positive controls from this file.
+
+The `pareto_controls` TSV has one row per target in the panel. Fold IDs are
+nonnegative integers. For example, a panel with four targets and two folds
+would have this mapping.
+
+```tsv
+target	fold
+NT_A	0
+NT_B	1
+NT_C	0
+NT_D	1
+```
+
+In a working high-MOI configuration, set these fields for `controls.json`.
+
+```json
+{
+  "moi": "high",
+  "approximation": "no_approximation",
+  "pairs": "null-pairs.tsv",
+  "pareto_controls": "folds.tsv",
+  "output": "controls"
+}
+```
+
+Run `rapidglm sceptre controls.json` once without tiling or a target grid.
+The results table retains the native p-values. The additional
+`controls.pareto.json` contains the selected settings, input hashes, counts
+and losses for the grid, and a leave-one-fold-out report. Fitting requires
+at least two folds with tested pairs after QC and at least one usable tail
+estimate across the grid. Inspect the held-out results before applying the
+rule. A small panel can have too few extreme observations to distinguish
+candidate settings.
+
+**Apply a frozen rule.** Keep the model, preprocessing and resampling settings
+consistent. Remove `pareto_controls` and set these fields for `screen.json`.
+
+```json
+{
+  "moi": "high",
+  "approximation": "no_approximation",
+  "pairs": "screen-pairs.tsv",
+  "pareto_rule": "controls.pareto.json",
+  "output": "screen"
+}
+```
+
+Run `rapidglm sceptre screen.json`. The CLI also accepts target grids and
+checkpoints in this step. Changing the rule file invalidates prior tiles.
+Use separate controls for an independent assessment of calibration.
+
+The screen reports the original probability in `p_native`. The selected
+`p_value` feeds the usual multiple-testing adjustment, QQ plots and effect
+selection. The `pareto_status` column records the source of the result.
+
+| Status | Interpretation |
+| --- | --- |
+| `native` | Pair skipped or outside the selection rule |
+| `pareto` | Generalized Pareto extrapolation |
+| `central_empirical` | Observed statistic between the two thresholds |
+| `fit_fallback` | Too few exceedances or an unusable tail fit |
+| `endpoint_fallback` | Statistic at or beyond a finite endpoint |
+| `probability_fallback` | Nonfinite or underflowed probability |
+
+Fallbacks preserve the native probability and approximation flag. See
+[the method and grid](../METHODS.md#optional-pareto-tails) for details.
+
+In C++, give a new `rapidglm::ParetoCalibration` a map of target names to
+fold IDs. Assign its address to `SceptreOptions::pareto_controls` for the
+control run and keep it alive through `sceptre()`. After the run, inspect
+`grid()` and `folds()`. Set `pareto_rule` to the collector's `rule()` on a
+fresh copy of the original options for the screen. Each `PairResult` exposes
+`native_p` and `pareto_status` when applying the rule.
 
 ### Tiles and checkpoints (`sceptre`)
 

@@ -1,0 +1,144 @@
+"""Run with python3 tests/test_gpu_adaptive.py path/to/CUDA/rapidglm."""
+import csv
+import os
+import unittest
+from unittest.mock import patch
+
+import test_gpu_fits
+
+
+class AdaptiveEmpirical(unittest.TestCase):
+    def setUp(self):
+        inputs = test_gpu_fits.ApplicationFits()
+        inputs.setUp()
+        self.addCleanup(inputs.doCleanups)
+        self.data = inputs.data
+        self.cfg = inputs.sparse_crt(3)
+        calls = [(i, 8+6*j) for i, n in enumerate([30, 16, 9]) for j in range(n)]
+        self.cfg.update(
+            assignments=self.data.file("mixed.mtx",
+                f"%%MatrixMarket matrix coordinate integer general\n3 360 {len(calls)}\n"
+                + "".join(f"{i+1} {c+1} 1\n" for i, c in calls)),
+            pairs=self.data.pairs_file("mixed.tsv",
+                [(g, f"X{i}", "discovery") for g in (2, 3) for i in range(3)]),
+            screen=0, alpha=0.1, effect_fits="significant")
+        for key in ("budgets", "screen", "approximation", "reuse_draws", "batch_scoring"):
+            self.cfg.pop(key)
+        self.plan = dict(adaptive_empirical=True, prior_m=6, prior_r=1, confirmation_seed=43)
+        env = patch.dict(os.environ, RAPIDGLM_GPU="crt")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def execute(self, name, **kwargs):
+        proc, rows, record = self.data.sceptre_run(name, self.cfg, **kwargs)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return rows, record
+
+    def test_pilot_and_confirmation(self):
+        rows, rec = self.execute("adaptive", **self.plan)
+        self.assertEqual(rec["resampling_policy"], "adaptive_empirical")
+        self.assertEqual(rec["family_size"]["discovery"], 6)
+        self.assertEqual(rec["confirmation_seed"], 43)
+        self.assertTrue(0 < len(rows) < 6)
+        gpu = rec["gpu_trial"]
+        self.assertEqual(gpu["device_counted_pairs"], 6 + len(rows))
+        self.assertEqual(gpu["direct_counted_pairs"], 2 + sum(r["target"] == "X0" for r in rows))
+        with (self.data.root / "adaptive.plan.tsv").open() as f:
+            plan = next(csv.DictReader(f, delimiter="\t"))
+        self.assertEqual(gpu["crt_draws"], int(plan["first_draws"]) +
+                         sum(int(r["draws"]) for r in rows))
+        # Compare promoted hypotheses with a fixed-depth run using only the second seed.
+        keys = [(int(r["response"]), r["target"], "discovery") for r in rows]
+        fixed, _ = self.execute("fixed", seed=43, screen=0, budgets=[999999], gpu_direct=True,
+                                pairs=self.data.pairs_file("routed.tsv", keys),
+                                family_size_discovery=6)
+        for a, b in zip(rows, fixed, strict=True):
+            for key in ("response", "target", "draws", "p_value", "adjusted_p"):
+                self.assertEqual(a[key], b[key])
+
+    def test_cpu_workspace_fallback(self):
+        for label, options in (("adaptive", self.plan),
+                               ("fixed", dict(gpu_direct=True, budgets=[9999], screen=0))):
+            device, _ = self.execute(label, **options)
+            with patch.dict(os.environ, RAPIDGLM_GPU_WORKSPACE_MB="0"):
+                host, rec = self.execute(label + "Host", **options)
+            self.assertEqual(rec["gpu_trial"]["mode"], "cpu")
+            self.assertEqual(rec["gpu_trial"]["fallback"], "insufficient_workspace")
+            self.assertEqual(rec["gpu_trial"]["crt_draws"], 0)
+            self.assertEqual(host, device)
+            if label == "adaptive":
+                for suffix in ("screen.bin", "million.tsv"):
+                    self.assertEqual((self.data.root / ("adaptive." + suffix)).read_bytes(),
+                                     (self.data.root / ("adaptiveHost." + suffix)).read_bytes())
+
+    def test_blocks_and_controls(self):
+        pairs = [(2, "X0", "discovery"), (2, "X1", "positive"), (3, "X1", "discovery")]
+        self.cfg["pairs"] = self.data.pairs_file("controls.tsv", pairs)
+        a, rec = self.execute("joint", **self.plan)
+        b, split = self.execute("split", block_width=1, **self.plan)
+        self.assertEqual(rec["family_size"]["discovery"], 2)
+        self.assertEqual(rec["family_size"]["positive"], 1)
+        self.assertEqual(rec["gpu_trial"]["crt_draws"], split["gpu_trial"]["crt_draws"])
+        self.assertTrue(any(r["kind"] == "2" for r in a))
+        self.assertEqual(a, b)
+        proc, _, _ = self.data.sceptre_run("stale", self.cfg, block_cache=str(
+            self.data.root / "joint.blocks"), **self.plan)
+        self.assertNotEqual(proc.returncode, 0)
+
+    def test_direct_stream(self):
+        opts = dict(budgets=[9999], screen=0, pairs=self.data.pairs_file(
+            "common.tsv", [(g, "X0", "discovery") for g in (2, 3)]))
+        # Match the existing direct fallback with the same null and assignment fits.
+        cpu, _ = self.execute("reference", crt_draw="alias_philox", **opts)
+        for cap in ("0", "auto"):
+            with patch.dict(os.environ, RAPIDGLM_GPU_ALIAS_CACHE_MB=cap):
+                gpu, rec = self.execute("device"+cap, gpu_direct=True, **opts)
+            self.assertEqual(rec["gpu_trial"]["direct_counted_pairs"], 2)
+            for a, b in zip(cpu, gpu, strict=True):
+                self.assertEqual(a["p_value"], b["p_value"])
+
+    def test_mixed_and_sparse_against_host(self):
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("RAPIDGLM_GPU")}
+        for label, targets in (("mixed", range(3)), ("sparse", (1, 2))):
+            opts = dict(budgets=[4095], screen=0, approximation="no_approximation",
+                        reuse_draws=False, crt_draw="alias_philox",
+                        pairs=self.data.pairs_file(label+".tsv", [
+                            (g, f"X{i}", "discovery") for g in (2, 3) for i in targets]))
+            with patch.dict(os.environ, clean, clear=True):
+                cpu, _ = self.execute(label+"Host", **opts)
+                os.environ["RAPIDGLM_GPU"] = "crt"
+                gpu, rec = self.execute(label+"Device", gpu_direct=True, **opts)
+            self.assertEqual(rec["gpu_trial"]["device_counted_pairs"], len(cpu))
+            self.assertEqual(rec["gpu_trial"]["direct_counted_pairs"], 2 if label=="mixed" else 0)
+            self.assertEqual(cpu, gpu)
+
+    def test_separation_and_no_promotions(self):
+        # The first target is perfectly separated. The second is unrelated
+        # to the response. Both pass expression QC, only one receives draws.
+        calls = [(0, c) for c in range(18)] + [(1, c) for c in range(0, 360, 17)]
+        self.cfg.update(
+            design=self.data.file("sep-design.tsv", "".join(
+                f"1\t{int(i < 18)}\t{(i % 7)/7}\n" for i in range(360))),
+            assignments=self.data.file("sep.mtx",
+                f"%%MatrixMarket matrix coordinate integer general\n3 360 {len(calls)}\n"
+                + "".join(f"{i+1} {c+1} 1\n" for i, c in calls)),
+            pairs=self.data.pairs_file("sep.tsv", [(0, f"X{i}", "discovery") for i in range(3)]))
+        rows, rec = self.execute("sep", **self.plan)
+        self.assertEqual(rows, [])
+        self.assertEqual(rec["family_size"]["discovery"], 2)
+        self.assertEqual(rec["gpu_trial"]["device_counted_pairs"], 1)
+        with (self.data.root / "sep.failed.tsv").open() as f:
+            failed = {r["target"]: r["status"] for r in csv.DictReader(f, delimiter="\t")}
+        self.assertEqual(failed, {"X0": "propensity_separation", "X2": "failed_pair_qc"})
+
+    def test_reject_incompatible_settings(self):
+        for changes in (dict(confirmation_seed=self.cfg["seed"]), dict(gpu_direct=False),
+                        dict(crt_draw="hazard"), dict(resume_blocks=1), dict(budgets=[99]),
+                        dict(family_size_discovery=2), dict(reuse_draws=True)):
+            with self.subTest(changes=changes):
+                proc, _, _ = self.data.sceptre_run("reject", self.cfg, **(self.plan | changes))
+                self.assertNotEqual(proc.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

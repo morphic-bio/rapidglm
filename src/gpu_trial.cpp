@@ -64,7 +64,7 @@ void record_peak(std::atomic<std::uint64_t> &peak, std::uint64_t value) {
     while (previous < value && !peak.compare_exchange_weak(previous, value)) {
     }
 }
-std::atomic<std::uint64_t> counted_pairs{0};
+std::atomic<std::uint64_t> counted_pairs{0}, direct_pairs{0};
 std::atomic<std::uint64_t> empirical_pairs{0}, screen_stops{0}, result_bytes{0};
 #define CHECK_GPU(expr)                                                                            \
     do {                                                                                           \
@@ -74,9 +74,6 @@ std::atomic<std::uint64_t> empirical_pairs{0}, screen_stops{0}, result_bytes{0};
     } while (false)
 
 constexpr const char *source =
-#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
-    "#define RAPIDGLM_WARP_PROJECTION 1\n"
-#endif
 #include "gpu_kernels.inc"
     ;
 
@@ -100,6 +97,12 @@ struct Module {
             options.push_back("-DPACKED_CRT");
         if (crt_mode == CrtMode::fused)
             options.push_back("-DFUSED_CRT");
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+        if (boundary.stage != BoundaryPlan::off)
+            options.push_back("-DRAPIDGLM_WARP_PROJECTION");
+        if (direct_enabled)
+            options.push_back("-DDIRECT_CRT");
+#endif
         nvrtcProgram prog{};
         CHECK_GPU(nvrtcCreateProgram(&prog, source, "trial.cu", 0, nullptr, nullptr));
         try {
@@ -283,7 +286,8 @@ void begin_screen() {
     CHECK_GPU(cudaSetDevice(0));
     CHECK_GPU(cudaFree(nullptr));
     ++generation;
-    variants = draws = batches = counted_pairs = cache_passes = largest_cache_bytes = 0;
+    variants = draws = batches = counted_pairs = direct_pairs = cache_passes = largest_cache_bytes =
+        0;
     cached_tables = cached_bytes = table_hits = streamed_tables = max_cache_budget = 0;
     resident_draws = empirical_pairs = screen_stops = result_bytes = 0;
     split_cache = false;
@@ -362,8 +366,12 @@ void write_record(std::ostream &out) {
                 << ", \"preloaded_bytes\": " << cached_bytes.load()
                 << ", \"table_hits\": " << table_hits.load()
                 << ", \"streamed_tables\": " << streamed_tables.load();
-        out << ", \"device_counted_pairs\": " << counted_pairs.load()
-            << ", \"target_limit\": " << crt_tuning.targets
+        out << ", \"device_counted_pairs\": " << counted_pairs.load();
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+        if (direct_enabled)
+            out << ", \"direct_counted_pairs\": " << direct_pairs.load();
+#endif
+        out << ", \"target_limit\": " << crt_tuning.targets
             << ", \"score_limit\": " << crt_tuning.scores
             << ", \"pinned_results\": " << (crt_tuning.pinned ? "true" : "false");
         const char *name = crt_mode == CrtMode::original  ? "original"
@@ -632,6 +640,10 @@ DeviceLine upload(const detail::HazardLine &line, Buffer<double> &end,
                   Buffer<std::uint32_t> &guide) {
     const auto stream = worker().stream;
     if (crt_mode == CrtMode::fused) {
+        if (line.direct_probabilities) {
+            end.send(line.end.data(), line.buckets, stream);
+            return {end.data, nullptr, 0, 1};
+        }
         // Both tables occupy one allocation. The fused kernel reads it as 64-bit words.
         const auto &table = line.alias.entries;
         static_assert(sizeof(double) == sizeof(detail::AliasTable::Word));
@@ -716,10 +728,12 @@ bool count_empirical(Tile<N> &tile, const CrtJob *jobs, const DeviceLine *lines,
         ids[j] = j;
     counted_pairs += size;
     const std::size_t total = base.budgets.back();
-#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+    if (direct_enabled)
+        direct_pairs += std::count_if(
+            jobs, jobs + size, [](const CrtJob &job) { return job.line->direct_probabilities; });
     const auto &cfg = boundary;
     const bool adaptive = cfg.stage != BoundaryPlan::off;
-    const bool select = cfg.stage == BoundaryPlan::select;
     if (adaptive)
         require(base.side == Side::both && !base.screen && !cfg.checkpoints.empty() &&
                     cfg.checkpoints.back() == total,
@@ -730,7 +744,7 @@ bool count_empirical(Tile<N> &tile, const CrtJob *jobs, const DeviceLine *lines,
     while (k) {
         const bool screening = begin == 0 && base.screen > 0;
         std::size_t end = screening ? base.budgets.front() : total;
-#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
+#ifdef RAPIDGLM_GPU_ADAPTIVE
         if (adaptive)
             end = cfg.checkpoints.at(stage++);
 #endif
@@ -773,22 +787,10 @@ bool count_empirical(Tile<N> &tile, const CrtJob *jobs, const DeviceLine *lines,
                              : side == Side::right ? r
                                                    : std::min(1., 2 * std::min(l, r));
             bool discarded = false;
-#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
+#ifdef RAPIDGLM_GPU_ADAPTIVE
             if (adaptive) {
                 const auto count = std::min(left[i], right[i]);
-                bool more;
-                if (select) {
-                    // This raw p-value is used only for routing. No pilot draw
-                    // contributes to the final, fixed-budget hypothesis test.
-                    more = end < total && count < cfg.min_count.at(stage - 1);
-                } else {
-                    const auto budget = cfg.budgets.at(jobs[i].pair_index);
-                    if (jobs[i].discovery && end == 999999)
-                        boundary.million.at(jobs[i].pair_index) = count;
-                    require(budget >= end, "skipped confirmation checkpoint");
-                    more = end < budget && (jobs[i].discovery || end != 499 || p <= 0.02);
-                }
-                if (more) {
+                if (continue_at(jobs[i].pair_index, jobs[i].discovery, stage - 1, count, p)) {
                     ids[active++] = i;
                     continue;
                 }
@@ -1035,6 +1037,8 @@ namespace {
 std::size_t table_bytes(const detail::HazardLine &line) {
     if (crt_mode == CrtMode::packed)
         return line.buckets * (sizeof(double) + 2 * sizeof(std::uint32_t));
+    if (line.direct_probabilities)
+        return line.end.size() * sizeof(double);
     return line.alias.entries.size() * sizeof(detail::AliasTable::Word);
 }
 } // namespace
@@ -1112,12 +1116,14 @@ std::shared_ptr<const CrtCache> prepare_crt_cache(const CrtTableGroup &group) {
         cache->alias.resize(bytes / sizeof(std::uint64_t));
         auto *dest = cache->alias.data;
         for (auto *line : group) {
-            const auto &entries = line->alias.entries;
-            CHECK_GPU(cudaMemcpy(dest, entries.data(), table_bytes(*line), cudaMemcpyHostToDevice));
+            const void *data = line->direct_probabilities
+                                   ? static_cast<const void *>(line->end.data())
+                                   : static_cast<const void *>(line->alias.entries.data());
+            CHECK_GPU(cudaMemcpy(dest, data, table_bytes(*line), cudaMemcpyHostToDevice));
             DeviceLine info{reinterpret_cast<const double *>(dest), nullptr, line->total,
-                            line->scale};
+                            line->direct_probabilities ? 1. : line->scale};
             cache->device.emplace(line, info);
-            dest += entries.size();
+            dest += table_bytes(*line) / sizeof(*dest);
         }
         CHECK_GPU(cudaStreamSynchronize(nullptr));
     }

@@ -1,4 +1,5 @@
-// Gasperini high-MOI, identity-keyed two-sample adaptive GPU experiment.
+#pragma once
+// Independent pilot and confirmation streams for high-MOI empirical CRTs.
 #include "crt_memory.hpp"
 #include <boost/math/distributions/binomial.hpp>
 #include <charconv>
@@ -8,6 +9,40 @@
 #include <unordered_map>
 namespace t3 {
 using namespace rapidglm;
+// Check before fitting or drawing. Allow at most two thirds of free
+// memory for the table cache. Stream one table per worker if necessary.
+inline void plan_device(const Matrix &design, SceptreOptions &o) {
+    using namespace gpu_trial;
+    using Table = rapidglm::detail::AliasTable;
+    if (design.rows > Table::max_cells || design.cols > 6)
+        cpu_reason = "kernel_limits";
+    else {
+        const char *key = "RAPIDGLM_GPU_WORKSPACE_MB";
+        const auto limit = cache_limit_bytes(key, std::getenv(key));
+        std::size_t free = 0, total = 0;
+        const auto rc = cudaMemGetInfo(&free, &total);
+        require(rc == cudaSuccess || rc == cudaErrorMemoryAllocation,
+                "cannot query free CUDA memory");
+        const auto table = Table::counts + Table::slots(design.rows);
+        const auto worker = sizeof(double) * (crt_tuning.scores + table + 8 * design.rows + 64);
+        // Leave headroom for the module, kernels and batched fitting.
+        const auto reserve = std::size_t(256) << 20;
+        const auto usable = std::min(free, limit);
+        if (rc != cudaSuccess || usable <= reserve ||
+            (usable - reserve) / 3 / worker < static_cast<std::size_t>(o.threads))
+            cpu_reason = "insufficient_workspace";
+    }
+    if (!cpu_reason)
+        return;
+    std::cerr << "GPU CRT using CPU (" << cpu_reason << ")\n";
+    mode = Mode::cpu;
+    crt_mode = CrtMode::original;
+    o.crt_draw = CrtDraw::alias_philox;
+#ifdef RAPIDGLM_GPU_FITS
+    fit_mode = FitMode::cpu;
+    binomial_assignments = false;
+#endif
+}
 struct Row {
     std::uint32_t response, tid;
 };
@@ -17,15 +52,23 @@ struct Info {
 };
 static_assert(sizeof(Info) == 16);
 std::size_t odd(double x, std::size_t low, std::size_t high) {
-    return std::max(low, std::min(high, 2 * std::size_t(std::ceil(x / 2)) - 1));
+    // Clamp before converting. A small planning threshold can overflow size_t.
+    if (x >= high + 1.)
+        return high;
+    return std::max(low, 2 * std::size_t(std::ceil(x / 2)) - 1);
 }
 std::size_t threshold(std::size_t n, double p, double risk) {
     // First count whose upper binomial tail is at most risk.
     boost::math::binomial_distribution<double> d(n, p);
-    std::size_t k = 1;
-    while (k <= n && cdf(complement(d, double(k - 1))) > risk)
-        ++k;
-    return k;
+    std::size_t lo = 1, hi = n + 1;
+    while (lo < hi) {
+        const auto mid = lo + (hi - lo) / 2;
+        if (cdf(complement(d, double(mid - 1))) > risk)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
 }
 template <class Config>
 SceptreResult run(const Config &config, const std::string &prefix, const Matrix &design,
@@ -40,17 +83,20 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
                 o.resampling.side == Side::both && !o.resampling.approximate &&
                 o.family == AdjustmentFamily::tested && !o.bonferroni_adjustment &&
                 o.integration == Integration::union_guides &&
-                gpu_trial::crt_mode == gpu_trial::CrtMode::fused && gpu_trial::crt_tuning.counts,
-            "T3 unsupported configuration");
+                (gpu_trial::cpu_reason || gpu_trial::crt_mode == gpu_trial::CrtMode::fused) &&
+                gpu_trial::crt_tuning.counts,
+            "adaptive_empirical unsupported configuration");
     const auto planning_n = config.template get<std::size_t>("prior_m");
     const auto planning_r = config.template get<std::size_t>("prior_r");
     const auto confirm_seed = config.template get<std::uint64_t>("confirmation_seed");
-    require(planning_n >= planning_r && planning_r > 0 && o.alpha > 0 && o.alpha <= 0.5 &&
-                o.resampling.seed != confirm_seed,
+    require(planning_n <= UINT32_MAX && planning_n >= planning_r && planning_r > 0 && o.alpha > 0 &&
+                o.alpha <= 0.5 && o.resampling.seed != confirm_seed,
             "invalid plan");
     const auto t0 = o.alpha * planning_r / planning_n;
+    require(t0 > 0, "adaptive planning threshold underflow");
     const auto budget = odd(7 / t0, 199999, 4999999);
     auto &plan = gpu_trial::boundary;
+    plan = {};
     plan.stage = gpu_trial::BoundaryPlan::select;
     for (std::size_t n : {31, 127, 499, 2499, 12499, 49999, 199999, 999999})
         if (n < budget)
@@ -65,20 +111,31 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
         plan.min_count.push_back(k);
     }
     rules.close();
+    require(bool(rules), "adaptive rule output failed");
     std::vector<std::vector<std::uint32_t>> blocks;
     std::vector<Row> rows;
-    rows.reserve(planning_n + planning_n / 16);
+    rows.reserve(std::min<std::size_t>(planning_n, 1000000));
     std::unordered_map<std::string, std::uint32_t> lookup;
     std::vector<std::string> names;
     std::vector<Pair> controls;
     std::string line;
     std::ifstream list(config.template get<std::string>("pairs"));
-    require(std::getline(list, line) && line == "response\ttarget\tkind", "bad T3 pair header");
-    while (std::getline(list, line)) {
+    auto read_line = [&] {
+        if (!std::getline(list, line))
+            return false;
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        return true;
+    };
+    require(read_line() && line == "response\ttarget\tkind", "bad adaptive_empirical pair header");
+    while (read_line()) {
         auto a = line.find('\t'), b = line.find('\t', a + 1);
-        require(a != std::string::npos && b != std::string::npos, "bad T3 pair");
-        auto g = std::stoul(line.substr(0, a));
-        require(g < counts.cols, "bad T3 response");
+        require(a != std::string::npos && b != std::string::npos, "bad adaptive_empirical pair");
+        std::size_t g = 0;
+        const auto parsed = std::from_chars(line.data(), line.data() + a, g);
+        require(parsed.ec == std::errc{} && parsed.ptr == line.data() + a && g < counts.cols &&
+                    g <= UINT32_MAX && b > a + 1,
+                "invalid adaptive response or target");
         auto name = line.substr(a + 1, b - a - 1);
         auto kind = line.substr(b + 1);
         if (kind != "discovery") {
@@ -92,12 +149,21 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
         if (it.second)
             names.push_back(name);
         auto id = it.first->second;
-        require(rows.size() < UINT32_MAX, "T3 input overflow");
+        require(rows.size() < UINT32_MAX, "adaptive_empirical input overflow");
         rows.push_back({std::uint32_t(g), id});
     }
-    require(list.eof() && !rows.empty(), "T3 incomplete pair input");
+    require(list.eof() && !rows.empty(), "adaptive_empirical incomplete pair input");
     auto checkpoint = config.template get<std::string>("block_cache", "");
     const std::size_t resume = config.template get<std::size_t>("resume_blocks", 0);
+#ifndef RAPIDGLM_ADAPTIVE_BENCHMARK
+    require(!resume, "adaptive_empirical requires a fresh screen");
+    if (checkpoint.empty())
+        checkpoint = prefix + ".blocks";
+    require(
+        std::filesystem::create_directory(checkpoint) ||
+            (std::filesystem::is_directory(checkpoint) && std::filesystem::is_empty(checkpoint)),
+        "adaptive_empirical requires an empty block_cache");
+#endif
     require(!checkpoint.empty() && std::filesystem::is_directory(checkpoint),
             "block_cache must be an existing directory");
     const auto setting = config.template get<std::string>("block_width", "auto");
@@ -114,6 +180,8 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
         in.read(reinterpret_cast<char *>(header), sizeof(header));
         require(in && header[3] > 0, "cannot recover saved block_width");
         width = header[3];
+    } else if (gpu_trial::cpu_reason) {
+        width = names.size();
     } else {
         using Table = rapidglm::detail::AliasTable;
         const auto bytes = sizeof(Table::Word) * (Table::counts + Table::slots(design.rows));
@@ -146,7 +214,9 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
     initial.resampling.budgets = {budget};
     initial.resampling.confirm = 0;
     initial.effect_fits = EffectFits::none;
-    std::size_t m = 0, fits = 0;
+    std::size_t m = 0, fits = 0, failed = 0, cached = 0;
+    std::ofstream failures(prefix + ".failed.tsv");
+    failures << "index\tresponse\ttarget\tstatus\n";
     require(resume <= blocks.size(), "invalid checkpoint setting");
     std::uint64_t draws = 0;
     std::cerr << "INIT " << rows.size() << " targets " << names.size() << " blocks "
@@ -187,17 +257,30 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
             panel.push_back(pair(i));
         auto answer = sceptre(design, counts, assignments, guides, panel, qc, initial);
         fits += answer.null_fits;
+        cached += answer.samplers_cached;
         require(answer.tests.size() == idx.size() && !answer.samplers_rebuilt,
-                "T3 incomplete block");
+                "adaptive_empirical incomplete block");
         for (std::size_t l = 0; l < idx.size(); ++l) {
             auto i = idx[l];
             const auto &r = answer.tests[l];
             require(r.target == panel[l].target && r.response == panel[l].response,
-                    "T3 changed row order");
-            if (r.status == "failed_pair_qc")
+                    "adaptive_empirical changed row order");
+            if (r.status != "ok") {
+                failures << i << '\t' << r.response << '\t' << r.target << '\t' << r.status << '\n';
+                if (r.status == "failed_pair_qc")
+                    continue;
+                // Match ordinary SCEPTRE. Fits that failed after QC stay in
+                // the BH family with no p-value and cannot be promoted.
+#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
+                throw std::runtime_error("invalid benchmark pilot " + r.status);
+#endif
+                require(r.status != "not_run" && !std::isfinite(r.p_value),
+                        "unexpected adaptive pilot status");
+                ++failed;
+                ++m;
                 continue;
-            require(r.status == "ok" && r.draws > 0 && r.draws <= budget && !r.approximation,
-                    "invalid pilot");
+            }
+            require(r.draws > 0 && r.draws <= budget && !r.approximation, "invalid pilot");
             auto c = std::lround(r.p_value * (r.draws + 1) / 2) - 1;
             require(c >= 0 && std::abs(r.p_value - 2. * (c + 1) / (r.draws + 1)) < 1e-12,
                     "non-empirical route");
@@ -222,11 +305,13 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
         std::cerr << "BLOCK " << j + 1 << "/" << blocks.size() << " n " << m << " candidates "
                   << live.size() << " draws " << draws << " elapsed " << elapsed() << std::endl;
     }
-    require(m > 0, "empty T3 discovery family");
+    failures.close();
+    require(bool(failures), "adaptive failure output failed");
+    require(m > failed, "no valid adaptive discovery tests");
     std::ofstream data(prefix + ".screen.bin", std::ios::binary);
     data.write(reinterpret_cast<const char *>(meta.data()), meta.size() * sizeof(Info));
     data.close();
-    require(bool(data), "T3 screen output failed");
+    require(bool(data), "adaptive_empirical screen output failed");
     std::sort(live.begin(), live.end());
     Vector screen;
     for (auto i : live)
@@ -256,7 +341,7 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
                 << meta[i].rare << '\t' << plan.budgets.back() << '\t' << meta[i].statistic << '\n';
     }
     routing.close();
-    require(bool(routing), "T3 routing output failed");
+    require(bool(routing), "adaptive_empirical routing output failed");
     const auto candidates = selected.size();
     std::cerr << "ROUTE m " << m << " r " << r << " t " << t << " clear " << strong << " edge "
               << candidates - strong << " budgets " << easy << " " << hard << " elapsed "
@@ -269,6 +354,7 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
                << '\t' << strong << '\t' << candidates - strong << '\t' << draws << '\t'
                << elapsed() << '\t' << fits << '\n';
     designfile.close();
+    require(bool(designfile), "adaptive plan output failed");
     for (const auto &c : controls) {
         selected.push_back(c);
         plan.budgets.push_back(199999);
@@ -285,10 +371,12 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
     auto result = sceptre(design, counts, assignments, guides, selected, qc, o);
     require(result.pairs_passing_qc[0] == candidates && result.tests.size() == selected.size() &&
                 result.family_size[0] == m,
-            "T3 unexpected confirmation QC");
+            "adaptive_empirical unexpected confirmation QC");
     for (std::size_t i = 0; i < candidates; ++i) {
         auto &v = result.tests[i];
-        require(v.draws == plan.budgets[i] && v.status == "ok" && !v.approximation,
+        require(v.draws == plan.budgets[i] && !v.approximation && std::isfinite(v.p_value) &&
+                    (v.status == "ok" || v.status == "ok_effect_boundary" ||
+                     v.status == "ok_effect_fit_failed"),
                 "wrong confirmation depth");
     }
     std::ofstream baseline(prefix + ".million.tsv");
@@ -298,11 +386,12 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
         baseline << i << '\t' << plan.million[i] << '\n';
     }
     baseline.close();
-    require(bool(baseline), "T3 baseline output failed");
-    excluded = rows.size() - m;
+    require(bool(baseline), "adaptive_empirical baseline output failed");
+    excluded = rows.size() - m + failed;
     result.pairs_listed[0] = rows.size();
     result.pairs_passing_qc[0] = m;
     result.null_fits += fits;
+    result.samplers_cached += cached;
     std::cerr << "FINISH rejections " << result.discovery_rejections << " elapsed " << elapsed()
               << std::endl;
     return result;

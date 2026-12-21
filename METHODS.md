@@ -837,6 +837,59 @@ and Boost.Math. Approximate tails and staged fit acceptance require calibration;
 no saddlepoint default. [Phipson & Smyth 2010](https://doi.org/10.2202/1544-6115.1585)
 motivates nonzero Monte Carlo p-values.
 
+### Optional Pareto tails
+
+The [high-MOI option](docs/CLI.md#optional-pareto-tails) uses generalized
+Pareto extrapolation of resampling tails, a technique described by
+[Knijnenburg et al. (2009)](https://doi.org/10.1093/bioinformatics/btp211).
+The selection rule and control grid below describe the RapidGLM implementation.
+This option is off by default. It makes no additional draws.
+
+Retain the ordinary p-value if the pair stopped with a sequential p-value.
+Otherwise consider a tested pair if its native p-value is below 0.01 or
+it used an empirical p-value with at least 19,999 draws. For a candidate
+quantile `q`, take the interpolated sample quantiles at `1-q` and `q` of
+that pair's null scores, using zero-based position `(n-1) p`. Fit positive
+excesses below and above these thresholds separately. Both sides must have
+at least 100 strict exceedances.
+
+For each side, maximize the generalized Pareto likelihood with shape in
+[−0.49, 1] and log scale relative to the mean excess in [−5, 5]. Profile
+out scale by solving its score equation with safeguarded Newton steps.
+Minimize the negative profile log likelihood over shape with Brent's method
+and check zero and both bounds. Each fitted CDF must lie within
+`max(0.05, 2/sqrt(m))` of the empirical CDF in Kolmogorov distance, where
+`m` is the number of exceedances on that side.
+
+Inside the thresholds use twice the smaller empirical fraction at or beyond
+the observed score, counting ties in both directions and capping at one.
+Outside, choose the observed side, multiply its fitted scale by the selected
+multiplier and increase its shape by the selected addition, capped at one.
+For excess `x`, adjusted scale `s` and shape `k`, the two-sided estimate is
+`2 (m/n) (1 + k x/s)^(-1/k)`, evaluated with `log1p` and the exponential
+limit at zero shape. Keep the native probability if either fit fails, the
+observation reaches a finite endpoint before or after adjustment, or the
+estimate is nonfinite or rounds to zero.
+
+**Control selection.** Pool counts over tested pairs in the declared control
+panel, including unchanged pairs and fallbacks. Evaluate all 108 combinations.
+
+| Setting | Candidates |
+| --- | --- |
+| Quantile | 0.95, 0.975, 0.99 |
+| Scale multiplier | 1, 1.1, 1.25, 1.5, 2, 3 |
+| Shape addition | 0, 0.025, 0.05, 0.1, 0.2, 0.4 |
+
+At each level `a` in 0.01, 0.001 and 0.0001, count `H` probabilities
+at most `a` among `N` tested controls. Minimize the mean of
+`log((H + 0.5)/(N a + 0.5))^2` across levels. Break exact ties by smaller
+multiplier, then smaller addition, then smaller quantile. The rule for
+application uses all designated controls. The report also repeats selection
+with each whole-target fold excluded and evaluates that choice on the omitted
+fold. Check the number of fitted tails in each split. If a training split
+has none, the settings follow the tie rule alone. These diagnostics cannot
+establish calibration on a different dataset.
+
 ## Perturbation workflow
 
 Inputs: sparse responses, fixed binary guide calls, guide-to-target mapping,

@@ -1,6 +1,11 @@
 # Changelog
 
-## 1.8.0 (2026-12-19)
+## 1.8.0 (2026-12-21)
+
+- Add optional [adaptive empirical SCEPTRE](docs/GPU_ADAPTIVE.md) to the
+  regular CUDA CLI. Independent confirmation retains the full discovery
+  denominator. Record failed pilot fits and direct GPU Bernoulli draws for
+  common targets. Fixed-budget runs can select `gpu_direct` separately.
 
 - Add an optional CUDA backend for high-MOI SCEPTRE, Gaussian and NB
   cis-QTL permutations, DESeq2-style dispersion estimation and edgeR-style
@@ -31,6 +36,10 @@
 - Preserve unsupported links through the statsmodels fallback and reject
   unknown Python family names. Preserve the theta SE when R omits the
   response. Report unusable control subsets in Rust size factor estimation.
+- Add optional [control-calibrated Pareto tails](docs/CLI.md#optional-pareto-tails)
+  to the high-MOI SCEPTRE workflow in C++ and the CLI. The default
+  analysis and its output columns are unchanged. Calibration is off by
+  default and supports counted p-values or strict fitted tails.
 
 ## 1.7.0 (2026-11-22)
 

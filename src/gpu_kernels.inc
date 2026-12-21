@@ -350,6 +350,47 @@ __device__ unsigned alias_pick(const u64 *table, unsigned mask, u64 word) {
     return (word & high) < (v & high) ? slot : (unsigned(v) & mask);
 }
 
+#ifdef DIRECT_CRT
+// Same CounterRng(seed,test,draw) words as the host's direct Bernoulli sampler.
+__device__ bool direct_pick(u64 v, double p) { return double(v >> 11) * 0x1.0p-53 < p; }
+__device__ void direct_sum(const Pair &job, unsigned draw, const double *records,
+                           int n, int p, double *acc, double *scratch) {
+    const int t = threadIdx.x, lane = t & 31, warp = t / 32;
+    double a[8] = {};
+    for (int i = 2*t; i < n; i += 2*256) {
+        const auto words = philox_block(job.seed, job.test, draw, i/2);
+        for (int h = 0; h < 2 && i+h<n; ++h) {
+            if (!direct_pick(h ? words.y : words.x,job.line.end[i+h])) continue;
+            const double *v=records+(i+h)*(p+2);
+#pragma unroll
+            for(int j=0;j<8;j++) if(j<p+2) a[j]+=v[j];
+        }
+    }
+#pragma unroll
+    for(int j=0;j<8;++j) {
+        for(int h=16;h;h>>=1) a[j]+=__shfl_down_sync(0xffffffffu,a[j],h);
+        if (!lane) scratch[8*j+warp] = a[j];
+    }
+    __syncthreads();
+    if (t < 8) {
+        double v = 0;
+        for (int j = 0; j < 8; ++j) v += scratch[8*t+j];
+        acc[t] = v;
+    }
+    __syncthreads();
+}
+__device__ void direct_ordered(const Pair &job,unsigned draw,const double *records,int n,int p,double *acc) {
+    for (int j=0;j<p+2;++j) acc[j]=0;
+    for (int i=0;i<n;i+=2) {
+        const auto words=philox_block(job.seed,job.test,draw,i/2);
+        for (int h=0;h<2 && i+h<n;++h) {
+            if(direct_pick(h ? words.y : words.x,job.line.end[i+h]))
+                for (int j=0;j<p+2;++j) acc[j]+=records[(i+h)*(p+2)+j];
+        }
+    }
+}
+#endif
+
 // One 256-thread block per draw. Each event has a 12-bit ordinal, so there
 // are at most 4095 insertions into 4096 slots. Cell indices fit in 20 bits.
 // Keep the smallest ordinal for each cell regardless of insertion order.
@@ -488,7 +529,15 @@ extern "C" __global__ void projected(Tile tile, const double *records, int n, in
     const unsigned d = blockIdx.x;
     __shared__ double acc[8];
     __shared__ unsigned seen[4096];
-    fused_accumulate(tile.jobs[blockIdx.y], first + d, records, n, p, acc, seen);
+#ifdef DIRECT_CRT
+    // The fused alias table has no scale. One marks a raw probability vector.
+    const bool dense = tile.jobs[blockIdx.y].line.scale == 1.;
+    __shared__ double partial[64];
+    if (dense)
+        direct_sum(tile.jobs[blockIdx.y], first + d, records, n, p, acc, partial);
+    else
+#endif
+        fused_accumulate(tile.jobs[blockIdx.y], first + d, records, n, p, acc, seen);
 #ifdef RAPIDGLM_WARP_PROJECTION
     // Divide the small projection solve among the first warp. Each lane
     // retains the original order of products. Only lane zero stores a score.
@@ -593,7 +642,12 @@ extern "C" __global__ void projected(Tile tile, const double *records, int n, in
 #ifdef FUSED_CRT
     const double observed = tile.jobs[blockIdx.y].observed;
     if (!isfinite(z) || fabs(z - observed) <= 1.e-9 * fmax(1., fabs(observed))) {
-        ordered_sum(seen, records, p, acc);
+#ifdef DIRECT_CRT
+        if (dense)
+            direct_ordered(tile.jobs[blockIdx.y], first + d, records, n, p, acc);
+        else
+#endif
+            ordered_sum(seen, records, p, acc);
         z = projected_score(tile, p, acc);
     }
 #endif

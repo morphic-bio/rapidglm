@@ -73,7 +73,9 @@ small p-values. The budgets were 499, 4,999 and 19,999 draws, with confirmation
 to 199,999. The run made 17,893,678,320 draws. The 124× result refers to these
 settings. The current GPU CLI defaults to direct empirical counting. The
 [adaptive benchmark](../benchmarks/gpu_newton/adaptive_projection/README.md)
-uses its own stopping rule and a compact result table.
+uses its own stopping rule and a compact result table. The regular CUDA CLI
+offers [adaptive empirical screening and confirmation](GPU_ADAPTIVE.md)
+with direct GPU draws for common targets.
 
 ## Memory
 
