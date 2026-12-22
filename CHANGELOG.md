@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Add `fractional_assignments` to the high-MOI SCEPTRE workflow (C++ and CLI,
+  off by default): the assignment matrix may hold values in (0, 1] supplied by
+  the user. Score, effect fits and pair QC use them, and the CRT gives redrawn
+  cells observed values within strata of the fitted probability
+  (`presence_strata`, default 10). `fractional_effect: "mixture"` fits the
+  effect as a mixture instead of log-linearly. CPU only. Calibration on real
+  data is not established: check negative controls. See
+  [METHODS.md](METHODS.md#fractional-assignments). Yes/no behaviour is
+  unchanged.
+
 ## 1.8.0 (2026-12-21)
 
 - Add optional [adaptive empirical SCEPTRE](docs/GPU_ADAPTIVE.md) to the

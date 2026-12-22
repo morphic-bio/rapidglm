@@ -956,6 +956,73 @@ still use direct GLM fitting. Tail approximation, staging, RNG and draw budgets
 are unchanged by this model flag. Until 2026-09-29 the default was
 `null_model=direct`; its earlier receipts remain valid for that setting.
 
+### Fractional assignments
+
+With `fractional_assignments` (high MOI, CRT, complement controls) the
+assignment matrix holds values in (0, 1] supplied by the user, one for each
+guide and cell that has any evidence of the guide, instead of yes/no calls.
+RapidGLM uses them as given and assumes nothing about how they were obtained.
+In particular it does not treat them as calibrated probabilities, and a share
+of reads need not be one. A missing entry is 0.
+
+**Exposure.** For a test of one or more guides the exposure of a cell is
+`g = 1 - prod(1 - value)` over those guides. That equals the value for one
+guide, and is exact for several only when the values describe independent
+events. Guides whose values come from the same reads should be combined by the
+caller and given as one guide.
+
+**Statistic.** The score and information are unchanged, `g' s` and
+`g' W g - (X' W g)' (X' W X)^-1 (X' W g)`, with this `g`. The response null does
+not depend on `g`. Effect fits and `sceptre_mean_ratio` (`g' y / g' mu`) use
+the same `g`.
+
+**Pair QC.** Both `sum g` and `sum (1 - g)` over the cells with a nonzero
+response must reach `min_nonzero`. With yes/no values this is the rule above.
+The `nonzero_treatment` and `nonzero_control` columns still count cells (with
+any presence, and the others), so a pair can fail although they are at least
+`min_nonzero`.
+
+**Resampling.** The CRT fits its logistic model to "the cell has any presence"
+and redraws those cells with the existing sampler and streams. Each redrawn
+cell then takes one of the element's observed values, drawn with replacement
+from those of its stratum, from a separate Philox stream derived from the
+stream of the cells. The strata (`presence_strata`, default 10) are cut at
+quantiles of the fitted probability among the cells with presence. With every
+value equal to 1 the results are exactly those of yes/no calls. Results do not
+depend on threads, batching, shared draws or tiles.
+
+**Calibration: not established.** This treats the values as exchangeable among
+cells of similar fitted probability. Values that depend on covariates in other
+ways break that assumption, and on real data they can. In simulations with 10
+strata the observed rate of P values was 0.86 to 1.11 times the nominal one at
+0.05, 0.01 and 0.001, including a case where three libraries had different
+value distributions, where pooling all values (`presence_strata: 1`) gave 1.27
+at 0.001. On non-targeting guides of a public high-MOI screen, using read
+shares as values, 10 strata were calibrated in the one library tested with its
+own yes/no lists (1.00, 1.12, 1.03) but not across its three libraries
+together (1.31, 1.77, 3.08; yes/no calls on the same cells: 1.12, 1.15, 1.03).
+Fifty strata did not repair it. Treat fractional P values as unvalidated until
+non-targeting or other negative controls on your own data show otherwise, and
+compare them with yes/no calls on the same pairs.
+
+**Effects.** The default, `fractional_effect: "log_linear"`, is the GLM with
+`g` as a covariate: mean `mu0 exp(g b)`. If `g` is the probability that the
+guide is present and cells that carry it change by `exp(b)`, their average is
+`mu0 (1 + g (exp(b) - 1))` instead. The two agree for small effects and differ
+for strong ones: at `g = 0.5` and a 90% knockdown they give 0.32 `mu0` and
+0.55 `mu0`, so the log-linear estimate of `b` is biased towards 0 for strong
+effects. `fractional_effect: "mixture"` fits the second form, one parameter
+with `mu0` and theta held at the null fit; its standard error takes them as
+known. Under the null both forms are the same, with the same score at `b = 0`,
+so the test does not change. Both are wrong if the values are not the
+probability that the guide is present.
+
+**Other settings.** Sequential screening, early stopping, batch scoring, shared
+draws by target, shared screen, tiles, grid requests, both fit checks and all
+three guide integrations work. Refused: low MOI, non-targeting-cell controls,
+permutations, Pareto tails, and the CUDA CRT path, which includes
+`gpu_direct`, adaptive empirical confirmation and `gasperini_tier2`.
+
 ### Mergeable null start
 
 With NT controls, each pair's null is fitted on its own cells: the NT cells and

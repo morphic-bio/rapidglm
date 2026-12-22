@@ -302,7 +302,8 @@ dispersion is divided by for the fits), `df_prior` and `discoveries_fdr_0_1`.
   `threads` threads; a file ordered by cell, as writers produce it, needs no
   sorting (other orders are sorted gene by gene). The input fingerprint for
   the run record is computed on its own thread meanwhile.
-- `assignments`: MatrixMarket **guides × cells**, containing fixed binary calls.
+- `assignments`: MatrixMarket **guides × cells**, containing fixed binary calls,
+  or with `fractional_assignments` values in (0, 1] (see below).
 - `guides`: TSV header `id<TAB>target<TAB>non_targeting`, one row per guide in
   assignment order; `non_targeting` is 0 or 1. WT/no-call cells are never relabeled NT.
 - `pairs`: TSV header `response<TAB>target<TAB>kind`, with zero-based response
@@ -322,6 +323,20 @@ dispersion is divided by for the fits), `df_prior` and `discoveries_fdr_0_1`.
   pairs, such as positive controls, but none of the grid's in its kind.
 - `response_ids` (from 1.3.0, optional): a text file with one ID per response
   (gene or peak names, say), which identifies each response in the stream keys.
+
+**Fractional assignments.** `fractional_assignments: true` (default false) reads
+`assignments` as values in (0, 1] that you supply, `real` entries for the guide
+and cell pairs with any evidence, instead of yes/no calls. Any other value is
+refused, naming the row (guide) and column (cell). As for other MatrixMarket
+input, zero entries are dropped and repeated entries summed before that check.
+High MOI only. `presence_strata` (default 10, 1 to 256) sets the strata of the
+fitted probability within which redrawn cells take observed values.
+`fractional_effect` is `log_linear` (default) or `mixture`. The run record adds
+`assignment_mode`, `presence_strata`, the number and sum of the entries
+(`presence_entries`, `presence_sum`) and of those below 1
+(`fractional_entries`, `fractional_sum`). METHODS.md, Fractional assignments,
+gives the statistic, pair QC, resampling, its limits and the settings that are
+refused.
 
 **Stream keys** (`stream_keys`). With `identity`, the default, shared draws
 depend on the seed and target (guide for a per-guide test). Independent
