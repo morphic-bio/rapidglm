@@ -479,6 +479,81 @@ namespace detail {
 struct HazardLine;
 }
 #endif
+namespace detail {
+// The values of a fractional exposure's resampled draws. Each cell of a draw
+// takes one of the element's observed values, drawn with replacement from those
+// of its stratum (one stratum: all of them; several: strata of the fitted
+// probability). The values come from a random stream of their own, derived from
+// the stream of the cells, so draw k has the same values however the draws are
+// batched or scheduled, and the cells are those of a yes/no test.
+struct PresenceValues {
+    static constexpr std::uint64_t domain_key = 0x50524553U;
+    static constexpr std::size_t max_strata = 256;
+    Vector pool;                       // observed values, stratum by stratum
+    std::vector<std::size_t> start;    // strata + 1 offsets into pool
+    std::vector<std::uint8_t> stratum; // by observation; empty with one stratum
+    // `positions` (ascending) hold the observed `values`; `probabilities` are
+    // the fitted ones of every observation.
+    PresenceValues(const std::vector<std::size_t> &positions, const Vector &values,
+                   const Vector &probabilities, std::size_t strata) {
+        require(!values.empty() && positions.size() == values.size() && strata > 0 &&
+                    strata <= max_strata,
+                "invalid presence values");
+        const std::size_t m = values.size();
+        // Bounds at quantiles of the fitted probability of the observed cells,
+        // so that every stratum holds at least one observed value.
+        Vector bounds;
+        if (strata > 1) {
+            Vector sorted(m);
+            for (std::size_t k = 0; k < m; ++k)
+                sorted[k] = probabilities.at(positions[k]);
+            std::sort(sorted.begin(), sorted.end());
+            for (std::size_t q = 1; q < strata; ++q) {
+                const double bound = sorted[q * m / strata];
+                if (bound > (bounds.empty() ? sorted[0] : bounds.back()))
+                    bounds.push_back(bound);
+            }
+        }
+        const auto stratum_of = [&](std::size_t i) {
+            return static_cast<std::uint8_t>(
+                std::upper_bound(bounds.begin(), bounds.end(), probabilities[i]) - bounds.begin());
+        };
+        start.assign(bounds.size() + 2, 0);
+        if (!bounds.empty()) {
+            stratum.resize(probabilities.size());
+            for (std::size_t i = 0; i < probabilities.size(); ++i)
+                stratum[i] = stratum_of(i);
+        }
+        const auto of = [&](std::size_t i) -> std::size_t {
+            return stratum.empty() ? 0 : stratum[i];
+        };
+        for (auto i : positions)
+            ++start[of(i) + 1];
+        std::partial_sum(start.begin(), start.end(), start.begin());
+        pool.resize(m);
+        auto next = start;
+        for (std::size_t k = 0; k < m; ++k)
+            pool[next[of(positions[k])]++] = values[k];
+    }
+    // The stream of the values that go with the draws of `cells`.
+    static Stream stream(std::uint64_t seed, std::uint64_t test) {
+        return keyed_stream(seed, domain_key, test, 0);
+    }
+    // The values of the cells of draw `draw`, in the cells' order.
+    template <class Index>
+    void values(const Stream &own, std::size_t draw, const Index *cells, std::size_t size,
+                double *out) const {
+        CounterRng rng(own.seed, own.test, draw);
+        for (std::size_t k = 0; k < size; ++k) {
+            const std::size_t s = stratum.empty() ? 0 : stratum[cells[k]];
+            out[k] = pool[start[s] + rng.bounded(start[s + 1] - start[s])];
+        }
+    }
+    std::size_t bytes() const {
+        return pool.size() * sizeof(double) + stratum.size();
+    }
+};
+} // namespace detail
 // Each sampler returns unique, sorted treated observation indices. Legacy
 // two-argument callbacks still work; built-ins additionally accept task-owned
 // scratch so concurrent draws never share mutable membership state.
@@ -502,6 +577,8 @@ class Sampler {
     // Present only for sparse hazard draws in the CUDA CLI.
     std::shared_ptr<const detail::HazardLine> hazard;
 #endif
+    // Set for a fractional exposure: gives the values of each draw's cells.
+    std::shared_ptr<const detail::PresenceValues> presence;
     Sampler() = default;
     template <class F, std::enable_if_t<!std::is_same_v<std::decay_t<F>, Sampler> &&
                                             std::is_invocable_r_v<void, F &, CounterRng &,
@@ -1084,10 +1161,21 @@ struct BinaryScoreWorkspace {
     std::size_t observations() const {
         return cells.size() / stride;
     }
-    // Efficient score u and information for the indicator of `selected`
-    // (information 0 when the indicator is constant after projection).
+    // Adds a cell's record to the sums (residual, weight, weighted design row)
+    // of a selection in which the cell has the exposure g: g enters the
+    // information squared in the weight term.
+    void add_weighted(double *sum, const double *record, double g) const {
+        sum[0] += g * record[0];
+        sum[1] += g * g * record[1];
+        for (std::size_t j = 0; j < columns; ++j)
+            sum[2 + j] += g * record[2 + j];
+    }
+    // Efficient score u and information for the covariate that is 1, or
+    // values[k], at selected[k] and 0 elsewhere (information 0 when it is
+    // constant after projection).
     std::pair<double, double> score(const std::vector<std::size_t> &selected,
-                                    BinaryScoreScratch &scratch) const {
+                                    BinaryScoreScratch &scratch,
+                                    const double *values = nullptr) const {
         auto &c = scratch.cross;
         c.assign(columns, 0);
         const std::size_t n = observations();
@@ -1097,10 +1185,11 @@ struct BinaryScoreWorkspace {
             require(i < n && (k == 0 || selected[k - 1] < i),
                     "sampler indices must be sorted, unique and in range");
             const double *record = &cells[i * stride];
-            u += record[0];
-            v += record[1];
+            const double g = values ? values[k] : 1;
+            u += g * record[0];
+            v += g * g * record[1];
             for (std::size_t j = 0; j < columns; ++j)
-                c[j] += record[2 + j];
+                c[j] += g * record[2 + j];
         }
         return finish(u, v, c, scratch);
     }
@@ -1131,18 +1220,21 @@ struct BinaryScoreWorkspace {
     // ascending order, so each selection's sums are those of score().
     void statistics(const std::vector<std::vector<std::size_t>> &selected, std::size_t count,
                     double *out, BinaryScoreScratch &scratch, Vector &sums,
-                    std::vector<std::size_t> &cursor) const {
+                    std::vector<std::size_t> &cursor,
+                    const std::vector<Vector> *values = nullptr) const {
         statistics_of(
             count,
             [&](std::size_t d) { return std::make_pair(selected[d].data(), selected[d].size()); },
-            out, scratch, sums, cursor);
+            out, scratch, sums, cursor,
+            [&](std::size_t d) { return values ? (*values)[d].data() : nullptr; });
     }
     // The same for selections given as (pointer, length) of sorted indices of
-    // any unsigned type, by draw.
-    template <class Selection>
+    // any unsigned type, by draw. values(d) is null for an indicator, else the
+    // exposure of each selected cell of draw d.
+    template <class Selection, class Values>
     void statistics_of(std::size_t count, Selection selection, double *out,
                        BinaryScoreScratch &scratch, Vector &sums,
-                       std::vector<std::size_t> &cursor) const {
+                       std::vector<std::size_t> &cursor, Values values) const {
         constexpr std::size_t block = 2048;
         const std::size_t n = observations(), width = columns + 2;
         sums.assign(count * width, 0);
@@ -1153,6 +1245,13 @@ struct BinaryScoreWorkspace {
                 const auto [s, size] = selection(d);
                 double *sum = &sums[d * width];
                 std::size_t k = cursor[d];
+                if (const double *g = values(d)) {
+                    for (; k < size && s[k] < b; ++k) {
+                        require(k == 0 || s[k - 1] < s[k],
+                                "sampler indices must be sorted, unique and in range");
+                        add_weighted(sum, &cells[static_cast<std::size_t>(s[k]) * stride], g[k]);
+                    }
+                }
                 for (; k < size && s[k] < b; ++k) {
                     require(k == 0 || s[k - 1] < s[k],
                             "sampler indices must be sorted, unique and in range");
@@ -1798,6 +1897,7 @@ struct CachedDraws {
     std::size_t first = 0, count = 0;
     std::vector<std::size_t> offsets; // count + 1
     std::vector<std::uint32_t> cells;
+    Vector values; // of `cells`, for a fractional exposure; else empty
     CachedDraws(const Sampler &sampler, std::uint64_t seed_, std::uint64_t test_,
                 std::size_t first_, std::size_t count_, std::size_t observations)
         : seed(seed_), test(test_), first(first_), count(count_), offsets{0} {
@@ -1810,19 +1910,28 @@ struct CachedDraws {
             for (std::size_t k = 0; k < size; ++k) {
                 for (auto i : batch[k])
                     cells.push_back(static_cast<std::uint32_t>(i));
+                if (sampler.presence) {
+                    values.resize(cells.size());
+                    sampler.presence->values(detail::PresenceValues::stream(seed_, test_),
+                                             first + done + k, batch[k].data(), batch[k].size(),
+                                             values.data() + offsets.back());
+                }
                 offsets.push_back(cells.size());
             }
         }
         cells.shrink_to_fit();
+        values.shrink_to_fit();
     }
     std::size_t bytes() const {
-        return cells.capacity() * sizeof(std::uint32_t) + offsets.capacity() * sizeof(std::size_t);
+        return cells.capacity() * sizeof(std::uint32_t) + offsets.capacity() * sizeof(std::size_t) +
+               values.capacity() * sizeof(double);
     }
 };
 namespace detail {
 // Task-owned buffers for generating and scoring draws.
 struct DrawScratch {
     std::vector<std::vector<std::size_t>> selected;
+    std::vector<Vector> values;
     BinaryScoreScratch score;
     SamplerScratch sampler;
     Vector sums;
@@ -1844,7 +1953,10 @@ inline void draw_statistics(const BinaryScoreWorkspace &workspace, const Sampler
                 const auto begin = c.offsets[offset + d], end = c.offsets[offset + d + 1];
                 return std::make_pair(c.cells.data() + begin, end - begin);
             },
-            null, scratch.score, scratch.sums, scratch.cursor);
+            null, scratch.score, scratch.sums, scratch.cursor,
+            [&](std::size_t d) {
+                return c.values.empty() ? nullptr : c.values.data() + c.offsets[offset + d];
+            });
         first += stored;
         count -= stored;
         null += stored;
@@ -1852,8 +1964,21 @@ inline void draw_statistics(const BinaryScoreWorkspace &workspace, const Sampler
             return;
     }
     sampler.batch(seed, test, first, count, scratch.selected, scratch.sampler);
+    if (sampler.presence) {
+        const Stream own = PresenceValues::stream(seed, test);
+        if (scratch.values.size() < count)
+            scratch.values.resize(count);
+        for (std::size_t d = 0; d < count; ++d) {
+            const auto &s = scratch.selected[d];
+            // Checked here: the values are looked up by cell before scoring.
+            require(s.empty() || s.back() < workspace.observations(),
+                    "sampler indices must be sorted, unique and in range");
+            scratch.values[d].resize(s.size());
+            sampler.presence->values(own, first + d, s.data(), s.size(), scratch.values[d].data());
+        }
+    }
     workspace.statistics(scratch.selected, count, null, scratch.score, scratch.sums,
-                         scratch.cursor);
+                         scratch.cursor, sampler.presence ? &scratch.values : nullptr);
 }
 // Generates and scores batches of CRT or permutation draws for one test: the
 // sampler walks its arrays once per batch, and every draw's statistic is
@@ -1876,9 +2001,10 @@ struct BinaryDrawBatch {
 // regular (no positive information after projection): then there is nothing
 // to calibrate. Uses precisely the accumulation of the sampled scores.
 inline double observed_statistic_of(const BinaryScoreWorkspace &workspace,
-                                    const std::vector<std::size_t> &selected) {
+                                    const std::vector<std::size_t> &selected,
+                                    const double *values = nullptr) {
     BinaryScoreScratch scratch;
-    const auto score = workspace.score(selected, scratch);
+    const auto score = workspace.score(selected, scratch, values);
     const double statistic = workspace.statistic_from(score);
     return score.second > 0 && std::isfinite(statistic) ? statistic : nan;
 }

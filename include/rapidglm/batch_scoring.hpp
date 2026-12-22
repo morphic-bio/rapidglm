@@ -23,6 +23,7 @@ struct ScoreDraw {
     const std::uint32_t *cells;
     std::uint32_t size;
     double *out;
+    const double *values = nullptr; // of the cells, for a fractional exposure
 };
 struct BatchScoreScratch {
     std::vector<double, CacheAlignedAllocator<double>> sums;
@@ -47,6 +48,16 @@ inline void blocked_sums_generic(const double *records, std::size_t n, std::size
             std::uint32_t k = cursor[d];
             const std::uint32_t size = draws[d].size;
             double *sum = sums + d * width;
+            if (const double *g = draws[d].values) {
+                // As BinaryScoreWorkspace::add_weighted.
+                for (; k < size && s[k] < b; ++k) {
+                    const double *record = records + static_cast<std::size_t>(s[k]) * width;
+                    sum[0] += g[k] * record[0];
+                    sum[1] += g[k] * g[k] * record[1];
+                    for (std::size_t j = 2; j < width; ++j)
+                        sum[j] += g[k] * record[j];
+                }
+            }
             for (; k < size && s[k] < b; ++k) {
                 const double *record = records + static_cast<std::size_t>(s[k]) * width;
                 for (std::size_t j = 0; j < width; ++j)
@@ -138,7 +149,10 @@ inline void score_draws(const BinaryScoreWorkspace &w, const ScoreDraw *draws, s
     scratch.cursor.assign(count, 0);
     bool done = false;
 #ifdef RAPIDGLM_PHILOX_AVX2
-    if (vectorized && width == 8 && philox_avx2_available()) {
+    // The vector kernel adds whole records; weighted draws take the generic one.
+    const bool weighted = std::any_of(draws, draws + count,
+                                      [](const ScoreDraw &d) { return d.values != nullptr; });
+    if (vectorized && !weighted && width == 8 && philox_avx2_available()) {
         blocked_sums_avx2_8(w.cells.data(), n, draws, count, scratch.sums.data(),
                             scratch.cursor.data(), block);
         done = true;
