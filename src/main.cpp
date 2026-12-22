@@ -312,8 +312,26 @@ int main(int argc, char **argv) {
         const auto targets_path = config.get<std::string>("targets", "");
         const bool grid_request = !targets_path.empty();
         const auto response_ids_path = config.get<std::string>("response_ids", "");
+        // The assignment matrix holds presence values in (0, 1].
+        const bool fractional =
+            command == "sceptre" && config.get<bool>("fractional_assignments", false);
+        const auto presence_strata = config.get<std::size_t>("presence_strata", 1);
+        // Entries, those below 1, and the sums of both (the run record).
+        std::size_t presence_entries = 0, fractional_entries = 0;
+        double presence_sum = 0, fractional_sum = 0;
+        if (fractional) {
+            require(!gpu_crt && !gpu_direct && !adaptive && !tier2,
+                    "fractional_assignments runs on the CPU only: unset RAPIDGLM_GPU, gpu_direct, "
+                    "gasperini_tier2 and adaptive_empirical");
+            require(!train_pareto && !apply_pareto,
+                    "Pareto tails are not supported with fractional_assignments");
+        }
+        io::require(!config.count("presence_strata") || fractional,
+                    "presence_strata needs fractional_assignments");
         for (const char *key : {"reuse_draws",
                                 "null_start",
+                                "fractional_assignments",
+                                "presence_strata",
                                 "batch_scoring",
                                 "shared_screen",
                                 "shared_screen_p",
@@ -637,6 +655,17 @@ int main(int argc, char **argv) {
             screen = o.resampling.screen;
             o.resampling.confirm = io::confirm_draws(config, o.resampling);
             confirm = o.resampling.confirm;
+            o.fractional_assignments = fractional;
+            o.presence_strata = presence_strata;
+            if (fractional)
+                for (double v : assignments.values) {
+                    ++presence_entries;
+                    presence_sum += v;
+                    if (v < 1) {
+                        ++fractional_entries;
+                        fractional_sum += v;
+                    }
+                }
             o.cell_qc = config.get<bool>("cell_qc", true);
             o.assignment_qc = config.get<bool>("assignment_qc", true);
             o.parallel_draws = config.get<bool>("parallel_draws", true);
@@ -864,6 +893,8 @@ int main(int argc, char **argv) {
                     parts.push_back("default:adjustment_family=tested");
                 if (!config.count("null_start"))
                     parts.push_back("default:null_start=refine");
+                if (fractional && !config.count("presence_strata"))
+                    parts.push_back("default:presence_strata=" + std::to_string(presence_strata));
                 // So are the CRT sampler and hazard's fallback without AES
                 // instructions: tiles drawn with and without them are not merged.
                 if (o.crt && !config.count("crt_draw"))
@@ -1080,6 +1111,12 @@ int main(int argc, char **argv) {
             io::quoted(record,
                        null_model == "sceptre" ? "sceptre_uncorrected" : "nuisance_projected");
             record << ",\n  \"effect_fit_method\": \"direct_glm\"";
+            if (fractional)
+                record << ",\n  \"assignment_mode\": \"presence\",\n  \"presence_strata\": "
+                       << presence_strata << ",\n  \"presence_entries\": " << presence_entries
+                       << ",\n  \"presence_sum\": " << std::setprecision(17) << presence_sum
+                       << ",\n  \"fractional_entries\": " << fractional_entries
+                       << ",\n  \"fractional_sum\": " << fractional_sum;
             record << ",\n  \"effect_fits\": ";
             io::quoted(record, effect_fits);
             record << ",\n  \"fit_check\": ";
