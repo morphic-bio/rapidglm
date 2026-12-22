@@ -318,7 +318,7 @@ int main(int argc, char **argv) {
         // The assignment matrix holds presence values in (0, 1].
         const bool fractional =
             command == "sceptre" && config.get<bool>("fractional_assignments", false);
-        const auto presence_strata = config.get<std::size_t>("presence_strata", 1);
+        const auto presence_strata = config.get<std::size_t>("presence_strata", 10);
         // Entries, those below 1, and the sums of both (the run record).
         std::size_t presence_entries = 0, fractional_entries = 0;
         double presence_sum = 0, fractional_sum = 0;

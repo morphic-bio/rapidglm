@@ -456,8 +456,10 @@ struct SceptreOptions {
     // with CRT resampling and complement controls only.
     bool fractional_assignments = false;
     // Strata of the fitted presence probability within which the redrawn cells
-    // take the observed values (1: all of them), 1 to 256.
-    std::size_t presence_strata = 1;
+    // take the observed values, 1 (all of them together) to 256. Calibration
+    // depends on how the values vary with covariates; check it on negative
+    // controls (METHODS.md, Fractional assignments).
+    std::size_t presence_strata = 10;
     // Only with fractional_assignments; the test is the same for both.
     FractionalEffect fractional_effect = FractionalEffect::log_linear;
     StreamKeys stream_keys = StreamKeys::identity;
