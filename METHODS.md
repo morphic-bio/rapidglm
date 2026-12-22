@@ -871,6 +871,20 @@ limit at zero shape. Keep the native probability if either fit fails, the
 observation reaches a finite endpoint before or after adjustment, or the
 estimate is nonfinite or rounds to zero.
 
+With `fractional_assignments` the fits, the inclusion rule, the grid and the
+control selection are the same, applied to the null scores of the fractional
+draws. One thing differs: where a fit is not used (`fit_fallback`,
+`endpoint_fallback` or `probability_fallback`) and the native probability came
+from the skew-normal tail, it is replaced by the counted probability of the
+draws the pair already has, `2 (1 + b) / (1 + B)` capped at one, with `b` the
+smaller number of `B` draws at or beyond the observed score. Far beyond the
+draws a skew-normal tail can be orders of magnitude smaller than any number of
+those draws can show, and a Pareto rule that could not be applied would leave
+such a value in the results. The counted value needs no further draws. It is
+also the value counted when the rule is selected on the controls, and
+`p_native` still reports the skew-normal one. Yes/no calls keep the native
+probability.
+
 **Control selection.** Pool counts over tested pairs in the declared control
 panel, including unchanged pairs and fallbacks. Evaluate all 108 combinations.
 
@@ -1005,6 +1019,15 @@ Fifty strata did not repair it. Treat fractional P values as unvalidated until
 non-targeting or other negative controls on your own data show otherwise, and
 compare them with yes/no calls on the same pairs.
 
+A Pareto rule fitted on negative controls can reduce the excess in the far
+tail ([Optional Pareto tails](#optional-pareto-tails)). On 200 responses and
+the 39 non-targeting guides of the same screen, fitted on four fifths of the
+guides and applied to the rest in turn (skew-normal staging, strict check),
+the observed over nominal rate at 0.01 and 0.001 went from 1.81 and 2.82 to
+1.05 and 0.77 across the three libraries. It does not change P values above
+0.01, so the rate at 0.05 stayed at 1.29, and it is not a repair of the
+resampling model. The counts are small and one screen is not a general result.
+
 **Effects.** The default, `fractional_effect: "log_linear"`, is the GLM with
 `g` as a covariate: mean `mu0 exp(g b)`. If `g` is the probability that the
 guide is present and cells that carry it change by `exp(b)`, their average is
@@ -1020,7 +1043,7 @@ probability that the guide is present.
 **Other settings.** Sequential screening, early stopping, batch scoring, shared
 draws by target, shared screen, tiles, grid requests, both fit checks and all
 three guide integrations work. Refused: low MOI, non-targeting-cell controls,
-permutations, Pareto tails, and the CUDA CRT path, which includes
+permutations, and the CUDA CRT path, which includes
 `gpu_direct`, adaptive empirical confirmation and `gasperini_tier2`.
 
 ### Mergeable null start

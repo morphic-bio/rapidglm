@@ -11,6 +11,10 @@
   data is not established: check negative controls. See
   [METHODS.md](METHODS.md#fractional-assignments). Yes/no behaviour is
   unchanged.
+- Allow Pareto tails (`pareto_controls`, `pareto_rule`) with
+  `fractional_assignments` on the CPU. In fractional runs a Pareto fallback
+  never keeps a skew-normal probability: the counted one of the pair's draws
+  replaces it. Yes/no behaviour is unchanged.
 
 ## 1.8.0 (2026-12-21)
 

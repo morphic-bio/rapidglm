@@ -545,6 +545,10 @@ p-values, `gpu_direct` also works for common targets. The adaptive and
 Gasperini Tier 2 screens have their own stopping rules and cannot be combined
 with Pareto fitting. Leave both Pareto keys out for the ordinary workflow.
 
+Fractional assignments (above) can be used in both steps, with
+any `presence_strata`, on the CPU. Fit the rule with the same kind of values
+and settings as the screen.
+
 **Fit on controls.** Choose null pairs and assign whole targets to folds before
 looking at the results. Use an explicit `pairs` file containing only these
 controls. Use `negative` for non-targeting guides. If using a prespecified
@@ -615,7 +619,10 @@ selection. The `pareto_status` column records the source of the result.
 | `endpoint_fallback` | Statistic at or beyond a finite endpoint |
 | `probability_fallback` | Nonfinite or underflowed probability |
 
-Fallbacks preserve the native probability and approximation flag. See
+Fallbacks preserve the native probability and approximation flag, except with
+`fractional_assignments`: there a skew-normal native probability is replaced by
+the counted one of the pair's draws, `approximation` is 0, and `p_native` keeps
+the skew-normal value. See
 [the method and grid](../METHODS.md#optional-pareto-tails) for details.
 
 In C++, give a new `rapidglm::ParetoCalibration` a map of target names to
