@@ -27,6 +27,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <thread>
 #include <tuple>
 #include <type_traits>
@@ -438,6 +439,19 @@ struct SceptreOptions {
     // pairs one by one in the pair pipeline (false), which is also used with
     // shared_screen, sequential_screen or early_stop.
     bool batch_scoring = true;
+    // The assignment matrix holds presence values in (0, 1], the probability
+    // that the guide is in the cell, instead of yes/no calls. A test's
+    // exposure g is 1 - prod(1 - presence) over its guides; the score and
+    // information are g' s and the g' W g form, and effect fits use the same
+    // g. Pair QC needs sum g and sum (1 - g) over the cells with a nonzero
+    // response to reach min_nonzero. The CRT redraws which cells have any
+    // presence, as for yes/no calls, and gives each redrawn cell one of the
+    // element's observed values (METHODS.md, Fractional assignments). High MOI
+    // with CRT resampling and complement controls only.
+    bool fractional_assignments = false;
+    // Strata of the fitted presence probability within which the redrawn cells
+    // take the observed values (1: all of them), 1 to 256.
+    std::size_t presence_strata = 1;
     StreamKeys stream_keys = StreamKeys::identity;
     // With identity keys: one ID per response column (any distinct strings that
     // stay with the response, such as gene or peak names). Empty: the column
@@ -912,6 +926,17 @@ inline SceptreSetup sceptre_setup(const Matrix &design, const Responses &respons
                 assignments.cols == guides.size(),
             "perturbation input dimensions mismatch");
     require(!o.high_moi || !o.nt_controls, "high MOI requires complement controls");
+    if (o.fractional_assignments) {
+        require(o.high_moi, "fractional assignments support high MOI only (complement controls); "
+                            "the low-MOI workflow needs yes/no calls");
+        require(o.crt && !o.nt_controls,
+                "fractional assignments need CRT resampling with complement controls");
+        require(!o.pareto_rule && !o.pareto_controls,
+                "Pareto tails are not supported with fractional assignments");
+        require(o.presence_strata >= 1 &&
+                    o.presence_strata <= detail::PresenceValues::max_strata,
+                "presence_strata must be from 1 to 256");
+    }
     if (o.pareto_rule || o.pareto_controls) {
         require(!(o.pareto_rule && o.pareto_controls), "train or apply a Pareto rule, not both");
         require(o.high_moi && o.crt && o.integration == Integration::union_guides &&
@@ -975,8 +1000,17 @@ inline SceptreSetup sceptre_setup(const Matrix &design, const Responses &respons
                 "guide IDs must be unique and targets nonempty");
         targets[guides[j].target].push_back(j);
         for (auto k = assignments.column_ptr[j]; k < assignments.column_ptr[j + 1]; ++k) {
-            require(assignments.values[k] == 0 || assignments.values[k] == 1,
-                    "guide assignments must be binary calls");
+            const double value = assignments.values[k];
+            if (!o.fractional_assignments)
+                require(value == 0 || value == 1, "guide assignments must be binary calls");
+            else if (!(value > 0 && value <= 1)) {
+                // Named as in the guides x cells MatrixMarket file, 1-based.
+                std::ostringstream message;
+                message << "presence values must be in (0, 1]: assignments row " << j + 1
+                        << " (guide " << guides[j].id << "), column "
+                        << assignments.row_index[k] + 1 << " (cell) holds " << value;
+                throw std::invalid_argument(message.str());
+            }
             if (assignments.values[k]) {
                 ++guide_count[assignments.row_index[k]];
                 if (guides[j].non_targeting)
@@ -1093,6 +1127,19 @@ inline SceptreSetup sceptre_setup(const Matrix &design, const Responses &respons
         task.target_context = target_keys.emplace(task.guides, target_keys.size()).first->second;
     setup.target_contexts = target_keys.size();
     return setup;
+}
+// The presence of an element in every cell, 1 - prod(1 - p) over its guides,
+// as v + p (1 - v): a single guide keeps its values bit for bit, 1 stays 1
+// and a positive p never gives 0.
+inline Vector element_presence(const SparseCSC &assignments,
+                               const std::vector<std::size_t> &guides, std::size_t cells) {
+    Vector v(cells, 0);
+    for (auto j : guides)
+        for (auto k = assignments.column_ptr[j]; k < assignments.column_ptr[j + 1]; ++k) {
+            const auto i = assignments.row_index[k];
+            v[i] += assignments.values[k] * (1 - v[i]);
+        }
+    return v;
 }
 inline FitResult sceptre_fit_null(const SceptreOptions &o, const Matrix &x, const Vector &y,
                                   const FitOptions &options) {
@@ -1216,6 +1263,7 @@ sceptre_nulls(const Matrix &design, const Responses &responses, const SparseCSC 
     const std::set<std::size_t> wanted(which.begin(), which.end());
     std::map<std::size_t, std::vector<std::size_t>> response_tasks;
     std::vector<std::vector<std::size_t>> positions(setup.target_contexts);
+    std::vector<Vector> presence(setup.target_contexts); // fractional assignments
     std::vector<bool> built(setup.target_contexts);
     for (std::size_t i = 0; i < setup.tasks.size(); ++i) {
         const auto &task = setup.tasks[i];
@@ -1233,6 +1281,11 @@ sceptre_nulls(const Matrix &design, const Responses &responses, const SparseCSC 
         for (std::size_t c = 0; c < setup.cells.size(); ++c)
             if (treatment[setup.cells[c]])
                 positions[task.target_context].push_back(c);
+        if (o.fractional_assignments) {
+            const auto all = detail::element_presence(assignments, task.guides, responses.rows);
+            for (auto c : positions[task.target_context])
+                presence[task.target_context].push_back(all[setup.cells[c]]);
+        }
     }
     parallel_for(which.size(), o.threads, [&](std::size_t k) {
         const auto y = subset(responses.column(which[k]), setup.cells);
@@ -1243,10 +1296,18 @@ sceptre_nulls(const Matrix &design, const Responses &responses, const SparseCSC 
         const auto listed = response_tasks.find(which[k]);
         if (listed != response_tasks.end())
             for (auto i : listed->second) {
+                const auto context = setup.tasks[i].target_context;
                 std::size_t treated = 0;
-                for (auto c : positions[setup.tasks[i].target_context])
-                    treated += y[c] != 0;
-                if (treated >= o.min_nonzero && nonzero - treated >= o.min_nonzero) {
+                double sum = 0;
+                for (std::size_t k = 0; k < positions[context].size(); ++k)
+                    if (y[positions[context][k]] != 0) {
+                        ++treated;
+                        if (o.fractional_assignments)
+                            sum += presence[context][k];
+                    }
+                if (o.fractional_assignments
+                        ? sum >= o.min_nonzero && nonzero - sum >= o.min_nonzero
+                        : treated >= o.min_nonzero && nonzero - treated >= o.min_nonzero) {
                     testable = true;
                     break;
                 }
@@ -1266,6 +1327,10 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     const vmath::DivisionScope division_scope(o.model.division);
     require(!o.pareto_controls || (!shard.tasks && !shard.results),
             "fit a Pareto rule on a complete, unsharded control panel");
+#ifdef RAPIDGLM_CUDA_TRIAL
+    require(!o.fractional_assignments || gpu_trial::mode != gpu_trial::Mode::crt,
+            "GPU CRT does not support fractional assignments; unset RAPIDGLM_GPU");
+#endif
     auto setup = detail::sceptre_setup(design, responses, assignments, guides, pairs, qc, o);
     const auto n = responses.rows;
     const auto &cells = setup.cells;
@@ -1292,6 +1357,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         boost::dynamic_bitset<std::uint64_t> treatment;
         // Positions in `cells` of the treated cells, ascending.
         std::vector<std::size_t> positions;
+        // Fractional assignments: the exposure of each of those cells.
+        Vector presence;
         FitStatus propensity_status = FitStatus::numerical_failure;
         Vector propensity_coefficients;
         // With complement controls every pair of a target draws from the same
@@ -1386,6 +1453,11 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             for (std::size_t i = 0; i < cells.size(); ++i)
                 if (target.treatment[cells[i]])
                     target.positions.push_back(i);
+            if (o.fractional_assignments) {
+                const auto all = detail::element_presence(assignments, task.guides, n);
+                for (auto position : target.positions)
+                    target.presence.push_back(all[cells[position]]);
+            }
         });
         return target;
     };
@@ -1412,6 +1484,9 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     // cell counts as treated.
     struct PairCounts {
         std::size_t cells = 0, treatment = 0, control = 0;
+        // Fractional assignments: the sum of the exposure over the cells with
+        // a nonzero response; treatment then counts those with any presence.
+        double presence = 0;
     };
     std::size_t nt_cells = 0;
     for (auto i : cells)
@@ -1452,14 +1527,24 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             c.cells = target.positions.size() + nt_cells - both;
             c.control = context.nt_nonzero - both_nonzero;
         } else {
-            for (auto position : target.positions)
-                c.treatment += context.common_y[position] != 0;
+            if (o.fractional_assignments) {
+                for (std::size_t k = 0; k < target.positions.size(); ++k)
+                    if (context.common_y[target.positions[k]] != 0) {
+                        ++c.treatment;
+                        c.presence += target.presence[k];
+                    }
+            } else
+                for (auto position : target.positions)
+                    c.treatment += context.common_y[position] != 0;
             c.cells = cells.size();
             c.control = context.nonzero - c.treatment;
         }
         return c;
     };
     auto passes_pair_qc = [&](const PairCounts &c) {
+        if (o.fractional_assignments) // sum g and sum (1 - g)
+            return c.presence >= o.min_nonzero &&
+                   c.treatment + c.control - c.presence >= o.min_nonzero;
         return c.treatment >= o.min_nonzero && c.control >= o.min_nonzero;
     };
 #ifdef RAPIDGLM_GPU_FITS
@@ -1590,6 +1675,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         // Treated positions in the pair's cells, ascending.
         const std::vector<std::size_t> *treated = nullptr;
         std::vector<std::size_t> pair_treated;
+        // The exposure of the treated cells; null for yes/no calls.
+        const Vector *presence = nullptr;
         const Matrix *x = nullptr;
         Matrix pair_design;
         FitOptions options;
@@ -1686,21 +1773,32 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     };
     // A new fit can pass its probabilities straight to the sampler. Rebuild
     // them from the O(p) state only on a later shard or a cache miss.
+    // The CRT sampler of a target's fitted probabilities, with the values of
+    // its redrawn cells for fractional assignments.
+    auto make_sampler = [&](const TargetContext &target, Vector probabilities) {
+        std::shared_ptr<const detail::PresenceValues> values;
+        if (o.fractional_assignments)
+            values = std::make_shared<const detail::PresenceValues>(
+                target.positions, target.presence, probabilities, o.presence_strata);
+        auto sampler = crt_sampler(std::move(probabilities), o.crt_draw);
+        sampler.presence = std::move(values);
+        return std::make_shared<const Sampler>(std::move(sampler));
+    };
     auto build_sampler = [&](const TargetContext &target, const Matrix &x) {
-        return std::make_shared<const Sampler>(crt_sampler(
-            detail::means(x, target.propensity_coefficients, Vector(x.rows, 0), Family::binomial),
-            o.crt_draw));
+        return make_sampler(target, detail::means(x, target.propensity_coefficients,
+                                                  Vector(x.rows, 0), Family::binomial));
     };
     // With complement controls the sampler is shared by the target's pairs while
     // the cache budget allows; null beyond the budget.
     auto shared_sampler = [&](TargetContext &target, const Matrix &x, Vector *fitted = nullptr) {
         std::call_once(target.sampler_ready, [&] {
-            const std::size_t bytes = crt_sampler_bytes(x.rows, o.crt_draw);
+            const std::size_t bytes =
+                crt_sampler_bytes(x.rows, o.crt_draw) +
+                (o.fractional_assignments ? target.presence.size() * sizeof(double) + x.rows : 0);
             if (bytes <= o.sampler_cache_bytes &&
                 sampler_cache_used.fetch_add(bytes) + bytes <= o.sampler_cache_bytes) {
                 if (fitted && fitted->size() == x.rows) {
-                    target.sampler = std::make_shared<const Sampler>(
-                        crt_sampler(std::move(*fitted), o.crt_draw));
+                    target.sampler = make_sampler(target, std::move(*fitted));
                 } else {
                     target.sampler = build_sampler(target, x);
                 }
@@ -1780,8 +1878,11 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                 if (job->g[i])
                     job->pair_treated.push_back(i);
             job->treated = &job->pair_treated;
-        } else
+        } else {
             job->treated = &target.positions;
+            if (o.fractional_assignments)
+                job->presence = &target.presence;
+        }
         // A refined pair without CRT or effect fits made with the draws needs no
         // design rows of its own; x is then the common design, unused.
         job->x = o.nt_controls && gather ? &(job->pair_design = subset_rows(design, use))
@@ -1899,7 +2000,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         job->binary = refined         ? job->pair_binary.get()
                       : o.nt_controls ? &job->score->binary
                                       : context.common_binary.get();
-        job->statistic = detail::observed_statistic_of(*job->binary, *job->treated);
+        job->statistic = detail::observed_statistic_of(
+            *job->binary, *job->treated, job->presence ? job->presence->data() : nullptr);
         if (!std::isfinite(job->statistic)) {
             r.status = "invalid_score";
             return nullptr;
@@ -1997,18 +2099,21 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                     r.approximation = false;
             }
         }
+        // Weighted by the exposure; 1 for yes/no calls.
         double observed = 0, expected = 0;
-        for (auto i : *job.treated) {
-            observed += y[i];
-            expected += null.fitted[i];
+        for (std::size_t k = 0; k < job.treated->size(); ++k) {
+            const auto i = (*job.treated)[k];
+            const double g = job.presence ? (*job.presence)[k] : 1;
+            observed += g * y[i];
+            expected += g * null.fitted[i];
         }
         r.sceptre_mean_ratio = expected > 0 ? observed / expected : nan;
         r.mean_ratio_log2 = r.sceptre_mean_ratio > 0 ? std::log2(r.sceptre_mean_ratio) : nan;
         if (o.effect_fits == EffectFits::all) {
             if (job.g.empty()) {
                 job.g.assign(y.size(), 0);
-                for (auto i : *job.treated)
-                    job.g[i] = 1;
+                for (std::size_t k = 0; k < job.treated->size(); ++k)
+                    job.g[(*job.treated)[k]] = job.presence ? (*job.presence)[k] : 1;
             }
             detail::record_effect(
                 r, fit_effect_model(*job.x, y, job.g, null, job.options, o.warm_start_effects),
@@ -2142,7 +2247,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         // 2,048 draws of consecutive targets, within the draw budget.
         std::vector<detail::TransposedDraws> draw_groups;
         std::vector<std::vector<std::size_t>> group_targets;
-        if (reuse_draws && o.resampling.budgets[0] <= 65535) {
+        // (The transposed kernel scores indicators only.)
+        if (reuse_draws && !o.fractional_assignments && o.resampling.budgets[0] <= 65535) {
             const std::size_t per =
                 std::max<std::size_t>(1, detail::transposed_group_draws / o.resampling.budgets[0]);
             for (auto k : used)
@@ -2189,6 +2295,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             };
             thread_local std::vector<Piece> pieces;
             thread_local std::vector<std::uint32_t> pool;
+            thread_local std::vector<double> pool_values; // fractional assignments
             thread_local std::vector<std::size_t> pool_offsets;
             thread_local std::vector<char> handled;
             thread_local std::vector<std::pair<std::size_t, std::size_t>> in_groups;
@@ -2210,10 +2317,12 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             while (!active.empty()) {
                 pieces.clear();
                 pool.clear();
+                pool_values.clear();
                 pool_offsets.assign(1, 0);
                 std::size_t draws = 0;
                 const auto full = [&] {
                     return draws * sizeof(detail::ScoreDraw) + pool.size() * sizeof(pool[0]) +
+                               pool_values.size() * sizeof(double) +
                                pool_offsets.size() * sizeof(pool_offsets[0]) >=
                            limit;
                 };
@@ -2247,6 +2356,13 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                                 require(s[j] < rows && (j == 0 || s[j - 1] < s[j]),
                                         "sampler indices must be sorted, unique and in range");
                                 pool.push_back(static_cast<std::uint32_t>(s[j]));
+                            }
+                            if (const auto &values = jobs[k]->sampler->presence) {
+                                pool_values.resize(pool.size());
+                                values->values(
+                                    detail::PresenceValues::stream(stream.seed, stream.test),
+                                    first + done + d, s.data(), s.size(),
+                                    pool_values.data() + pool_offsets.back());
                             }
                             pool_offsets.push_back(pool.size());
                         }
@@ -2300,18 +2416,23 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                     for (std::size_t d = 0; d < piece.count; ++d) {
                         std::size_t from, to;
                         const std::uint32_t *base;
+                        const double *values = nullptr;
                         if (piece.stored) {
                             const auto &c = *piece.stored;
                             from = c.offsets[piece.first - c.first + d];
                             to = c.offsets[piece.first - c.first + d + 1];
                             base = c.cells.data();
+                            if (!c.values.empty())
+                                values = c.values.data();
                         } else {
                             from = pool_offsets[piece.offset + d];
                             to = pool_offsets[piece.offset + d + 1];
                             base = pool.data();
+                            if (!pool_values.empty())
+                                values = pool_values.data();
                         }
-                        list.push_back(
-                            {base + from, static_cast<std::uint32_t>(to - from), null + d});
+                        list.push_back({base + from, static_cast<std::uint32_t>(to - from),
+                                        null + d, values ? values + from : nullptr});
                     }
                 }
                 if (!list.empty())
@@ -2601,6 +2722,11 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             Vector g(use.size());
             for (std::size_t i = 0; i < use.size(); ++i)
                 g[i] = treatment[use[i]];
+            if (o.fractional_assignments) { // complement controls: use == cells
+                const auto &target = membership(task);
+                for (std::size_t k = 0; k < target.positions.size(); ++k)
+                    g[target.positions[k]] = target.presence[k];
+            }
             Matrix pair_design;
             const auto &x =
                 o.nt_controls ? (pair_design = subset_rows(design, use)) : common_design;
@@ -2723,6 +2849,8 @@ inline SceptrePairQC sceptre_pair_qc(const Matrix &design, const Responses &resp
     for (std::size_t i = 0; i < cells.size(); ++i)
         position[cells[i]] = i;
     std::vector<std::vector<std::uint32_t>> cell_units(cells.size());
+    // Fractional assignments: the unit's exposure, beside cell_units.
+    std::vector<Vector> cell_values(o.fractional_assignments ? cells.size() : 0);
     require(unit_guides.size() <= UINT32_MAX, "too many targets in the grid");
     for (std::size_t u = 0; u < unit_guides.size(); ++u) {
         boost::dynamic_bitset<std::uint64_t> treated(cells.size());
@@ -2732,6 +2860,11 @@ inline SceptrePairQC sceptre_pair_qc(const Matrix &design, const Responses &resp
                     treated[position[assignments.row_index[k]]] = 1;
         for (auto i = treated.find_first(); i != treated.npos; i = treated.find_next(i))
             cell_units[i].push_back(static_cast<std::uint32_t>(u));
+        if (o.fractional_assignments) {
+            const auto all = detail::element_presence(assignments, unit_guides[u], responses.rows);
+            for (auto i = treated.find_first(); i != treated.npos; i = treated.find_next(i))
+                cell_values[i].push_back(all[cells[i]]);
+        }
     }
     std::vector<std::vector<Pair>> passing(columns.size());
     std::vector<std::vector<std::array<std::size_t, 3>>> tallies(
@@ -2740,6 +2873,7 @@ inline SceptrePairQC sceptre_pair_qc(const Matrix &design, const Responses &resp
         const auto column = columns[c];
         std::size_t nonzero = 0, nt_nonzero = 0;
         std::vector<std::uint32_t> treatment(unit_guides.size()), both(unit_guides.size());
+        Vector presence(o.fractional_assignments ? unit_guides.size() : 0);
         responses.for_each(column, [&](std::size_t row, double value) {
             const auto i = position[row];
             if (value == 0 || i == none)
@@ -2751,6 +2885,9 @@ inline SceptrePairQC sceptre_pair_qc(const Matrix &design, const Responses &resp
                 ++treatment[u];
                 both[u] += control;
             }
+            if (o.fractional_assignments)
+                for (std::size_t k = 0; k < cell_units[i].size(); ++k)
+                    presence[cell_units[i][k]] += cell_values[i][k];
         });
         auto &tally = tallies[c];
         tally.resize(requested.size());
@@ -2760,8 +2897,14 @@ inline SceptrePairQC sceptre_pair_qc(const Matrix &design, const Responses &resp
                 const std::size_t treated = treatment[u], control = o.nt_controls
                                                                         ? nt_nonzero - both[u]
                                                                         : nonzero - treated;
-                enough_treated |= treated >= o.min_nonzero;
-                pass |= treated >= o.min_nonzero && control >= o.min_nonzero;
+                if (o.fractional_assignments) { // sum g and sum (1 - g)
+                    enough_treated |= presence[u] >= o.min_nonzero;
+                    pass |= presence[u] >= o.min_nonzero &&
+                            nonzero - presence[u] >= o.min_nonzero;
+                } else {
+                    enough_treated |= treated >= o.min_nonzero;
+                    pass |= treated >= o.min_nonzero && control >= o.min_nonzero;
+                }
             }
             ++tally[r][pass ? 0 : enough_treated ? 2 : 1];
             if (pass)
