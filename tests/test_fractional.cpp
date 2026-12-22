@@ -180,3 +180,30 @@ BOOST_AUTO_TEST_CASE(fractional_sceptre_refusals_union_and_pair_qc) {
     o.fractional_assignments = false;
     BOOST_CHECK_THROW(run(), std::invalid_argument);
 }
+
+BOOST_AUTO_TEST_CASE(pareto_fallback_of_fractions_is_the_counted_p_value) {
+    ResampleResult r;
+    r.statistic = 40;
+    r.p_value = 1e-18; // as a skew-normal tail may give far beyond the draws
+    r.valid = r.used_approximation = true;
+    r.null_statistics.assign(999, 0.);
+    r.draws = r.null_statistics.size();
+    r.null_statistics.front() = 41;
+    BOOST_TEST(pareto::fallback(r, Side::both, false) == 1e-18);
+    BOOST_TEST(pareto::fallback(r, Side::both, true) == 2. * 2 / 1000);
+    // A counted p-value is kept as it is.
+    r.used_approximation = false;
+    BOOST_TEST(pareto::fallback(r, Side::both, true) == 1e-18);
+    r.used_approximation = true;
+    // Too few exceedances for a tail fit: training counts the replaced value.
+    r.draws = 199;
+    r.null_statistics.assign(199, 0.);
+    for (const bool counted : {false, true}) {
+        ParetoCalibration training({{"a", 0}, {"b", 1}});
+        training.observe("a", r, counted);
+        training.observe("b", r, counted);
+        const auto grid = training.grid();
+        BOOST_TEST(grid.front().pairs == 2u);
+        BOOST_TEST(grid.front().hits[2] == (counted ? 0u : 2u));
+    }
+}

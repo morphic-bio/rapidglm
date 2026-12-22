@@ -918,6 +918,63 @@ class CLI(unittest.TestCase):
             self.assertIn(message, proc.stderr)
             self.assertFalse((self.root / "bad.pareto.json").exists())
 
+    def test_pareto_with_fractional_assignments(self):
+        fixture = self.screen()
+        controls = self.file("folds.tsv", "target\tfold\nT0\t1\nT1\t2\nT2\t1\nT3\t2\n")
+        training = self.pairs_file("proxy.tsv", [p for p in fixture["pairs"] if p[1] != "NT"])
+        config = dict(fixture["config"], budgets=[499, 4999, 19999], screen=.02, confirm_draws=0,
+                      threads=2, crt_draw="direct", fit_check="strict")
+        # Some of the yes/no calls become values below 1.
+        lines = pathlib.Path(config["assignments"]).read_text().splitlines()
+        soft = lines[0].replace("integer", "real") + "\n" + lines[1] + "\n" + "".join(
+            f"{line[:-1]}{.3 if i % 3 == 0 else 1}\n" for i, line in enumerate(lines[2:]))
+        soft = self.file("soft.mtx", soft)
+
+        def run(name, **extra):
+            proc, rows, _ = self.sceptre_run(name, config, **extra)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return rows
+
+        def train(name, **extra):
+            run(name, pairs=training, pareto_controls=controls, **extra)
+            path = self.root / f"{name}.pareto.json"
+            return str(path), json.loads(path.read_text())
+
+        # All values 1 and counted p-values: the rule and rows of yes/no calls.
+        counted = dict(approximation="no_approximation")
+        yes_rule, yes = train("yes", **counted)
+        one_rule, one = train("one", fractional_assignments=True, **counted)
+        self.assertEqual(yes, one)
+        self.assertEqual(run("yes_apply", pareto_rule=yes_rule, **counted),
+                         run("one_apply", pareto_rule=one_rule, fractional_assignments=True,
+                             **counted))
+        for strata in (1, 10):
+            frac = dict(assignments=soft, fractional_assignments=True, presence_strata=strata)
+            rule, frozen = train(f"soft{strata}", **frac)
+            _, again = train(f"soft{strata}_1", threads=1, **frac)
+            self.assertEqual(frozen, again)
+            native = run(f"native{strata}", **frac)
+            rows = run(f"apply{strata}", pareto_rule=rule, **frac)
+            self.assertEqual(rows, run(f"apply{strata}_1", pareto_rule=rule, threads=1, **frac))
+            self.assertTrue(any(r["pareto_status"] == "pareto" for r in rows))
+            for x, y in zip(native, rows):
+                self.assertEqual(x["p_value"], y["p_native"])
+                if y["pareto_status"].endswith("_fallback"):
+                    # Counted: 2 (1 + exceedances) / (1 + draws), at most 1.
+                    self.assertEqual(y["approximation"], "0")
+                    count = float(y["p_value"]) * (int(y["draws"]) + 1) / 2
+                    self.assertTrue(float(y["p_value"]) == 1 or abs(count - round(count)) < 1e-6)
+
+        frac = dict(assignments=soft, fractional_assignments=True, pareto_controls=controls)
+        for extra, message in [
+            (dict(moi="low"), "support high MOI only"),
+            (dict(resampling_mechanism="permutations"), "need CRT resampling"),
+            (dict(integration="singleton"), "union guides"),
+        ]:
+            proc, _, _ = self.sceptre_run("bad", config, pairs=training, **dict(frac, **extra))
+            self.assertNotEqual(proc.returncode, 0, extra)
+            self.assertIn(message, proc.stderr)
+
     def test_sceptre_streams_are_keyed_by_identity(self):
         screen = self.screen()
         config = dict(screen["config"], reuse_draws=False)

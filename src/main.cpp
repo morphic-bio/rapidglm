@@ -146,9 +146,6 @@ int main(int argc, char **argv) {
         require(!tier2 || gpu_crt, "gasperini_tier2 requires RAPIDGLM_GPU=crt");
         const bool train_pareto = config.count("pareto_controls");
         const bool apply_pareto = config.count("pareto_rule");
-        require(!(train_pareto || apply_pareto) ||
-                    !config.get<bool>("fractional_assignments", false),
-                "Pareto tails are not supported with fractional_assignments");
         std::unique_ptr<ParetoCalibration> training;
         std::optional<ParetoRule> frozen;
         if (train_pareto || apply_pareto) {

@@ -941,8 +941,6 @@ inline SceptreSetup sceptre_setup(const Matrix &design, const Responses &respons
                             "the low-MOI workflow needs yes/no calls");
         require(o.crt && !o.nt_controls,
                 "fractional assignments need CRT resampling with complement controls");
-        require(!o.pareto_rule && !o.pareto_controls,
-                "Pareto tails are not supported with fractional assignments");
         require(o.fractional_effect == FractionalEffect::log_linear ||
                     o.model.family != Family::gaussian,
                 "the mixture effect needs a count family");
@@ -2154,18 +2152,21 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         r.draws = result.draws;
         r.approximation = result.used_approximation;
         if (o.pareto_controls)
-            o.pareto_controls->observe(r.target, result);
+            o.pareto_controls->observe(r.target, result, o.fractional_assignments);
         if (o.pareto_rule) {
             r.native_p = result.p_value;
             if (pareto::selected(result)) {
                 const auto fit =
                     pareto::model(pareto::scores(result), r.statistic, o.pareto_rule->q);
-                const auto estimate = fit.predict(r.native_p, *o.pareto_rule);
+                const auto estimate = fit.predict(
+                    pareto::fallback(result, o.resampling.side, o.fractional_assignments),
+                    *o.pareto_rule);
                 r.p_value = estimate.p;
                 r.pareto_status = estimate.status;
                 if (estimate.status == ParetoStatus::tail)
                     r.approximation = true;
-                if (estimate.status == ParetoStatus::central)
+                if (estimate.status == ParetoStatus::central ||
+                    (o.fractional_assignments && pareto::is_fallback(estimate.status)))
                     r.approximation = false;
             }
         }

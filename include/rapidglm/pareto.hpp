@@ -174,6 +174,19 @@ struct Model {
     }
 };
 
+// The p-value a selected pair keeps when its Pareto fit gives none. With
+// counted_fallback a skew-normal value is replaced by the counted one of the
+// draws at hand: far out, the skew-normal tail can be orders of magnitude
+// below what any number of those draws can show.
+inline double fallback(const ResampleResult &r, Side side, bool counted_fallback) {
+    return counted_fallback && r.used_approximation
+               ? empirical_tail(r.null_statistics, r.statistic, side)
+               : r.p_value;
+}
+inline bool is_fallback(ParetoStatus status) {
+    return status == ParetoStatus::fit_failed || status == ParetoStatus::endpoint ||
+           status == ParetoStatus::invalid_probability;
+}
 inline Vector scores(const ResampleResult &r) {
     require(r.null_statistics.size() == r.draws && r.draws > 0, "missing Pareto null scores");
     auto a = r.null_statistics;
@@ -293,7 +306,9 @@ class ParetoCalibration {
     const auto &targets() const {
         return targets_;
     }
-    void observe(const std::string &target, const ResampleResult &r) {
+    // counted_fallback: see pareto::fallback (fractional assignments).
+    void observe(const std::string &target, const ResampleResult &r,
+                 bool counted_fallback = false) {
         const auto fold = targets_.at(target);
         if (!pareto::selected(r)) {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -301,6 +316,8 @@ class ParetoCalibration {
             return;
         }
         const auto sorted = pareto::scores(r);
+        // Pareto training and application are two-sided.
+        const double other = pareto::fallback(r, Side::both, counted_fallback);
         std::array<pareto::Estimate, pareto::grid_size> estimates;
         pareto::Model m;
         double q = 0;
@@ -310,7 +327,7 @@ class ParetoCalibration {
                 q = rule.q;
                 m = pareto::model(sorted, r.statistic, q);
             }
-            estimates[i] = m.predict(r.p_value, rule);
+            estimates[i] = m.predict(other, rule);
         }
         std::lock_guard<std::mutex> lock(mutex_);
         auto &g = folds_.at(fold).selected;
