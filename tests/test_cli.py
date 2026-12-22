@@ -849,7 +849,10 @@ class CLI(unittest.TestCase):
             self.assertEqual(x["p_value"], y["p_native"])
             for col in ("draws", "statistic", "status", "target", "response", "kind"):
                 self.assertEqual(x[col], y[col])
-            if y["pareto_status"] == "native" or y["pareto_status"].endswith("_fallback"):
+            if y["pareto_status"].endswith("_fallback"):
+                self.assertEqual(y["approximation"], "0")
+                self.assertGreaterEqual(float(y["p_value"]), 2 / (1 + int(y["draws"])))
+            if y["pareto_status"] == "native":
                 self.assertEqual(y["p_native"], y["p_value"])
         for k in ("0", "1", "2"):
             family = sorted([r for r in rows if r["kind"] == k and r["status"] == "ok"],
@@ -944,7 +947,9 @@ class CLI(unittest.TestCase):
         counted = dict(approximation="no_approximation")
         yes_rule, yes = train("yes", **counted)
         one_rule, one = train("one", fractional_assignments=True, **counted)
-        self.assertEqual(yes.pop("pareto_fallback"), "native")
+        self.assertEqual(yes.pop("assignment_kind"), "binary")
+        self.assertEqual(one.pop("assignment_kind"), "fractional")
+        self.assertEqual(yes.pop("pareto_fallback"), "counted")
         self.assertEqual(one.pop("pareto_fallback"), "counted")
         self.assertEqual(yes, one)
         for name, opts, text in [
@@ -952,7 +957,7 @@ class CLI(unittest.TestCase):
             ("bad_use", dict(pareto_fallback="counted"), "needs pareto_controls"),
             ("bad_policy", dict(pareto_fallback="native", fractional_assignments=True,
                                 pareto_rule=one_rule), "requires pareto_fallback counted"),
-            ("bad_count", dict(pareto_fallback="counted", pareto_rule=yes_rule), "frozen rule"),
+            ("bad_count", dict(pareto_fallback="native", pareto_rule=yes_rule), "frozen rule"),
             ("bad_native", dict(pareto_rule=one_rule), "frozen rule"),
             ("bad_fraction", dict(fractional_assignments=True, pareto_rule=yes_rule), "frozen rule"),
         ]:
@@ -960,10 +965,18 @@ class CLI(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn(text, proc.stderr)
         legacy = self.file("legacy-rule.json", json.dumps(yes))
-        self.assertEqual(run("legacy", pareto_rule=legacy), run("current", pareto_rule=yes_rule))
+        self.assertEqual(run("legacy", pareto_rule=legacy),
+                         run("legacy_native", pareto_rule=legacy, pareto_fallback="native"))
+        proc, _, _ = self.sceptre_run("old_wrong", config, pareto_rule=legacy,
+                                      pareto_fallback="counted")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("frozen rule", proc.stderr)
         rule, policy = train("binary_counted", pareto_fallback="counted")
         self.assertEqual(policy["pareto_fallback"], "counted")
+        default_rule, default = train("binary_default")
+        self.assertEqual(default, policy)
         direct = run("direct", pareto_fallback="counted", pareto_rule=rule)
+        self.assertEqual(direct, run("implicit", pareto_rule=default_rule))
         for n in (1, 4, 16):
             self.assertEqual(direct, run(f"count{n}", threads=n,
                                          pareto_rule=rule, pareto_fallback="counted"))

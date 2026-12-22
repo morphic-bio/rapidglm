@@ -206,6 +206,12 @@ template <std::size_t N> struct Tile {
     double inverse[49], correction[7], scale;
 };
 static_assert(sizeof(Pair) == 56 && sizeof(Tile<32>) == 2248 && sizeof(Tile<64>) == 4040);
+// projected(Tile, records, n, p, first, count, scores, raw). The two pointer
+// offsets are 8-byte aligned. The last argument is one 32-bit integer.
+constexpr std::size_t projected_parameter_bytes =
+    sizeof(Tile<64>) + 2 * sizeof(double *) + 4 * sizeof(int) + sizeof(unsigned);
+static_assert(projected_parameter_bytes == 4076 && projected_parameter_bytes <= 4096,
+              "projected exceeds the CUDA 12.0 kernel parameter limit");
 struct Worker {
     cudaStream_t stream{};
     cublasHandle_t handle{};

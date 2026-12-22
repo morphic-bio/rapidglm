@@ -81,6 +81,13 @@ int main(void) {
         CHECK(rapidglm_sceptre_ex(&x, &counts, &counts, 0, NULL, NULL, NULL, 0, NULL, NULL, NULL,
                                   &sc, 99, 0, &t) == RAPIDGLM_ERROR_INVALID);
         CHECK(strstr(rapidglm_last_error(), "unknown device") != NULL && !t);
+        {
+            double wide_data[SAMPLES * 8] = {0};
+            rapidglm_dense wide = {SAMPLES, 8, wide_data};
+            CHECK(rapidglm_sceptre_ex(&wide, &counts, &counts, 0, NULL, NULL, NULL, 0, NULL, NULL,
+                                      NULL, &sc, RAPIDGLM_DEVICE_CUDA, 0, &t) == RAPIDGLM_ERROR_INVALID);
+            CHECK(strstr(rapidglm_last_error(), "<=7 design columns") != NULL && !t);
+        }
         if (!available) {
             CHECK(rapidglm_sceptre_grid_ex(&x, &counts, &counts, 0, NULL, NULL, NULL, 0, NULL,
                                            0, NULL, 0, NULL, 0, NULL, NULL, NULL, &sc,

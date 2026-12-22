@@ -11,10 +11,11 @@ namespace rapidglm {
 // A dataset's controls select three settings. Thresholds, shape, scale and tail
 // masses are always estimated separately from the null scores of each pair.
 enum class ParetoFallback { native, counted };
-inline constexpr auto default_binary_fallback = ParetoFallback::native;
+inline constexpr auto default_binary_fallback = ParetoFallback::counted;
 struct ParetoRule {
     double q, scale_multiplier, shape_addition;
-    ParetoFallback fallback = ParetoFallback::native;
+    ParetoFallback fallback = default_binary_fallback;
+    bool fractional_assignments = false;
 };
 
 enum class ParetoStatus { native, tail, central, fit_failed, endpoint, invalid_probability };
@@ -298,7 +299,7 @@ class ParetoCalibration {
     std::map<std::string, std::size_t> targets_;
     std::map<std::size_t, Fold> folds_;
     std::mutex mutex_;
-    std::optional<bool> counted_;
+    std::optional<bool> counted_, fractional_;
 
   public:
     explicit ParetoCalibration(std::map<std::string, std::size_t> targets)
@@ -311,14 +312,18 @@ class ParetoCalibration {
         return targets_;
     }
     // Keep the policy with the fitted rule. Never mix control panels.
-    void set_fallback(bool counted) {
+    void set_fallback(bool counted, bool fractional = false) {
         std::lock_guard<std::mutex> lock(mutex_);
         require(!counted_ || *counted_ == counted, "mixed Pareto fallback policies in training");
+        require(!fractional || counted, "fractional assignments require counted fallback");
+        require(!fractional_ || *fractional_ == fractional, "mixed assignment kinds in training");
         counted_ = counted;
+        fractional_ = fractional;
     }
     void observe(const std::string &target, const ResampleResult &r,
-                 bool counted_fallback = false) {
-        set_fallback(counted_fallback);
+                 bool counted_fallback = default_binary_fallback == ParetoFallback::counted,
+                 bool fractional = false) {
+        set_fallback(counted_fallback, fractional);
         const auto fold = targets_.at(target);
         if (!pareto::selected(r)) {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -368,8 +373,8 @@ class ParetoCalibration {
         require(std::any_of(g.begin(), g.end(), [](const auto &c) { return c.fitted > 0; }),
                 "no usable Pareto tails in training controls");
         auto winner = pareto::candidate(pareto::best(g));
-        if (counted_.value_or(false))
-            winner.fallback = ParetoFallback::counted;
+        winner.fallback = counted_.value() ? ParetoFallback::counted : ParetoFallback::native;
+        winner.fractional_assignments = fractional_.value();
         return winner;
     }
 };

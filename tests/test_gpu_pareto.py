@@ -49,7 +49,7 @@ class ParetoScores(unittest.TestCase):
         path = data.root / "counted.pareto.json"
         rows = run("counted_apply", True, pareto_rule=str(path), pareto_fallback="counted")
         self.assertEqual(outputs[1], (train, dict(json.loads(path.read_text()),
-                                                  pareto_fallback="native"), rows))
+                                                  pareto_fallback="counted"), rows))
         cpu, gpu = outputs
         self.assertEqual(cpu[:2], gpu[:2])
         # The GPU sums scores in a different order. Compare fitted probabilities

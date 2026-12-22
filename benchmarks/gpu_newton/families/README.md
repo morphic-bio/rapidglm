@@ -43,7 +43,7 @@ It does not include starting the process or loading the executable.
   by `run` with the tuned policy. For a single model set count to one. The
   optional resident policy uses one block per negative binomial response.
 - The binomial benchmark calls `gpu_newton::assignments` on sufficient
-  statistics. It requires a leading intercept, at most six columns, binary
+  statistics. It requires a leading intercept, at most seven columns, binary
   outcomes and no offsets. The benchmark adds GPU products to form X'y from
   the dense responses and to calculate Fisher information for standard errors.
 - For Gaussian regression, the benchmark uses cuBLAS for X'X and X'Y, the

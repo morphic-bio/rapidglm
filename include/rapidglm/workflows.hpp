@@ -508,8 +508,10 @@ struct SceptreOptions {
     std::optional<ParetoRule> pareto_rule;
     std::optional<ParetoFallback> pareto_fallback;
     bool counted_fallback() const {
+        require(!pareto_rule || pareto_rule->fractional_assignments == fractional_assignments,
+                "assignment kind differs from the frozen rule. Refit on matching controls");
         const auto policy = pareto_fallback.value_or(
-            fractional_assignments ? ParetoFallback::counted : default_binary_fallback);
+            pareto_rule ? pareto_rule->fallback : default_binary_fallback);
         require(policy == ParetoFallback::native || policy == ParetoFallback::counted,
                 "invalid pareto_fallback");
         require(!fractional_assignments || policy == ParetoFallback::counted,
@@ -2167,7 +2169,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         r.draws = result.draws;
         r.approximation = result.used_approximation;
         if (o.pareto_controls)
-            o.pareto_controls->observe(r.target, result, o.counted_fallback());
+            o.pareto_controls->observe(r.target, result, o.counted_fallback(),
+                                       o.fractional_assignments);
         if (o.pareto_rule) {
             r.native_p = result.p_value;
             if (pareto::selected(result)) {

@@ -619,20 +619,22 @@ selection. The `pareto_status` column records the source of the result.
 | `endpoint_fallback` | Statistic at or beyond a finite endpoint |
 | `probability_fallback` | Nonfinite or underflowed probability |
 
-Set `pareto_fallback` in both the training and application configurations.
+Starting in 1.9.0, training uses `pareto_fallback: "counted"` by default.
+Application inherits the frozen policy when this option is omitted.
 The policy covers all three fallback statuses above. It leaves usable tails,
 central estimates and pairs outside the selection rule unchanged.
 
 | Value | Meaning |
 | --- | --- |
-| `native` | Keep the original probability and approximation flag. Default for yes/no guides. |
-| `counted` | Replace a skew-normal fallback with a count from the same draws and set `approximation` to 0. Required and selected automatically with fractional assignments. |
+| `native` | Keep the original probability and approximation flag. Select this for the v1.8.0 binary skew-normal fallback. |
+| `counted` | Replace a skew-normal fallback with a count from the same draws and set `approximation` to 0. Default for binary calls and required for fractional assignments. |
 
 Both policies keep the original value in `p_native`. The rule file and run
-record store the policy. A missing field means `native` for compatibility
-with v1.8.0. A different policy requires refitting the rule. Refit older
-experimental fractional rules that lack the field. When extracting a fold
-rule, copy the top-level `pareto_fallback` as well as its fitted settings.
+record store the policy and `assignment_kind` (binary or fractional).
+A missing policy means native, and a missing assignment kind means binary
+for v1.8.0 compatibility. An explicit policy mismatch or assignment kind
+mismatch fails. Refit unmarked experimental fractional rules. Copy both
+fields when extracting a fold rule. Uncalibrated tests are unchanged.
 
 For B draws, the smallest two-sided counted value is 2/(B + 1). For example,
 4,999 draws give a floor of 0.0004. In 10,000 tests at 10% BH, at least 40

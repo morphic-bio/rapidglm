@@ -50,10 +50,21 @@ inline ParetoRule read_pareto_rule(const std::string &path) {
     }
     ParetoRule rule{t.get<double>("q"), t.get<double>("scale_multiplier"),
                     t.get<double>("shape_addition")};
-    if (t.count("pareto_fallback"))
-        rule.fallback = parse_fallback(t);
+    // v1.8.0 stored neither field and only supported binary assignments.
+    rule.fallback = t.count("pareto_fallback") ? parse_fallback(t) : ParetoFallback::native;
+    if (t.count("assignment_kind")) {
+        require(t.count("assignment_kind") == 1 && t.get_child("assignment_kind").empty(),
+                "invalid assignment_kind in frozen rule");
+        const auto kind = t.get<std::string>("assignment_kind");
+        require(kind == "binary" || kind == "fractional", "invalid assignment_kind in frozen rule");
+        rule.fractional_assignments = kind == "fractional";
+    }
     pareto::validate(rule);
     return rule;
+}
+
+inline const char *assignment_kind(const ParetoRule &r) {
+    return r.fractional_assignments ? "fractional" : "binary";
 }
 
 inline void rule_fields(std::ostream &out, const ParetoRule &r) {
@@ -69,6 +80,7 @@ inline void write_pareto_rule(const std::string &path, const ParetoCalibration &
     tiles::write_atomically(path, [&](std::ostream &out) {
         out << "{\n  \"schema\":\"rapidglm-pareto-v1\",\n  ";
         rule_fields(out, winner);
+        out << ",\n  \"assignment_kind\":\"" << assignment_kind(winner) << "\"";
         out << ",\n  \"pareto_fallback\":\"" << fallback_name(winner) << "\"";
         out << ",\n  \"targets\":" << training.targets().size() << ",\"tested\":" << grid[0].pairs
             << ",\n  \"controls_sha1\":\"" << controls_hash << "\",\"pairs_sha1\":\"" << pairs_hash

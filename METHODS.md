@@ -871,8 +871,11 @@ limit at zero shape. The fallback policy applies if either fit fails, the
 observation reaches a finite endpoint before or after adjustment, or the
 estimate is nonfinite or rounds to zero.
 
-For binary assignments the default `pareto_fallback` is `native`, which
-retains the original probability. The optional `counted` policy uses
+Starting in 1.9.0, calibrated binary tests default to `counted`. This
+changes the fallback for skew-normal staging. Set `pareto_fallback` to
+`native` at training to retain the original probability. An applied rule
+supplies its own policy. Unmarked v1.8.0 rules are binary and native.
+The assignment kind must match the training inputs. The counted policy uses
 `2 (1 + b) / (1 + B)` capped at one for a skew-normal fallback, where b
 is the smaller of the two numbers of draws at or beyond the observed score
 among B draws. An already counted result stays unchanged. Fractional

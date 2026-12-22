@@ -263,6 +263,8 @@ int main(int argc, char **argv) {
                             ? io::read_matrix(config.get<std::string>("design"))
                             : io::formula_design(config.get<std::string>("covariates"),
                                                  config.get<std::string>("formula"));
+        require(!gpu_crt || design.cols <= 7,
+                "CUDA CRT supports at most 7 design columns including the intercept");
         auto options = io::fit_options(config);
         const auto dispersion_mode = config.get<std::string>("dispersion", "ml");
         require((dispersion_mode != "shared" && dispersion_mode != "trend") ||
@@ -1052,6 +1054,7 @@ int main(int argc, char **argv) {
             record << ",\n  \"pareto\": {\"mode\":\"" << (training ? "train" : "apply") << "\",";
             const auto rule = training ? training->rule() : *frozen;
             io::rule_fields(record, rule);
+            record << ",\"assignment_kind\":\"" << io::assignment_kind(rule) << "\"";
             record << ",\"pareto_fallback\":\"" << io::fallback_name(rule) << "\"";
             record << "}";
         }

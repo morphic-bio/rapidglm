@@ -135,9 +135,9 @@ class AdaptiveEmpirical(unittest.TestCase):
                 self.assertEqual(rec["gpu_trial"]["direct_counted_pairs"], 2)
                 self.assertEqual(cpu, gpu)
             self.cfg["design"] = design(8)
-            _, rec = self.execute("host8", gpu_direct=True, **opts)
-            self.assertEqual(rec["gpu_trial"]["fallback"], "kernel_limits")
-            self.assertEqual(rec["gpu_trial"]["crt_draws"], 0)
+            proc, _, _ = self.data.sceptre_run("host8", self.cfg, gpu_direct=True, **opts)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("at most 7 design columns", proc.stderr)
 
     def test_separation_and_no_promotions(self):
         # The first target is perfectly separated. The second is unrelated

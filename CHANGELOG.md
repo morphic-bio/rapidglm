@@ -2,10 +2,15 @@
 
 ## Unreleased
 
-- Add `pareto_fallback` to the CLI and C++ control training and application.
-  Yes/no guides retain `native` by default and accept `counted`. Fractional
-  assignments require `counted`. Rules now store the policy and reject a
-  mismatch. Existing v1.8.0 rules imply `native`.
+- Calibrated binary tests with skew-normal staging now use the counted
+  fallback by default. Set `pareto_fallback` to `native` at training to
+  retain the old fallback. The two-sided count has a floor of 2/(B + 1).
+  Application inherits the rule policy. Unmarked v1.8.0 rules remain
+  binary and native. Binary and fractional rules cannot be interchanged.
+  Fractional tests always use counted fallback.
+- CUDA CRT and assignment fitting now allow seven design columns including
+  the intercept. Explicit CUDA CRT requests with more columns fail before
+  sampling.
 
 - Add `fractional_assignments` to the high-MOI SCEPTRE workflow (C++ and CLI,
   off by default): the assignment matrix may hold values in (0, 1] supplied by
