@@ -543,7 +543,7 @@ The CPU KS default does not qualify. The CUDA CLI returns the null scores
 to the host for fitting, so device tail counters stay at zero. With counted
 p-values, `gpu_direct` also works for common targets. The adaptive and
 Gasperini Tier 2 screens have their own stopping rules and cannot be combined
-with Pareto fitting. Leave both Pareto keys out for the ordinary workflow.
+with Pareto fitting. Leave all Pareto keys out for the ordinary workflow.
 
 Fractional assignments (above) can be used in both steps, with
 any `presence_strata`, on the CPU. Fit the rule with the same kind of values
@@ -619,11 +619,31 @@ selection. The `pareto_status` column records the source of the result.
 | `endpoint_fallback` | Statistic at or beyond a finite endpoint |
 | `probability_fallback` | Nonfinite or underflowed probability |
 
-Fallbacks preserve the native probability and approximation flag, except with
-`fractional_assignments`: there a skew-normal native probability is replaced by
-the counted one of the pair's draws, `approximation` is 0, and `p_native` keeps
-the skew-normal value. See
-[the method and grid](../METHODS.md#optional-pareto-tails) for details.
+Set `pareto_fallback` in both the training and application configurations.
+The policy covers all three fallback statuses above. It leaves usable tails,
+central estimates and pairs outside the selection rule unchanged.
+
+| Value | Meaning |
+| --- | --- |
+| `native` | Keep the original probability and approximation flag. Default for yes/no guides. |
+| `counted` | Replace a skew-normal fallback with a count from the same draws and set `approximation` to 0. Required and selected automatically with fractional assignments. |
+
+Both policies keep the original value in `p_native`. The rule file and run
+record store the policy. A missing field means `native` for compatibility
+with v1.8.0. A different policy requires refitting the rule. Refit older
+experimental fractional rules that lack the field. When extracting a fold
+rule, copy the top-level `pareto_fallback` as well as its fitted settings.
+
+For B draws, the smallest two-sided counted value is 2/(B + 1). For example,
+4,999 draws give a floor of 0.0004. In 10,000 tests at 10% BH, at least 40
+pairs must reach that threshold or better for a pair at the floor to pass.
+Use more draws to lower the floor. GPU resampling can make larger budgets
+practical for binary calls. The same budget has the same floor on either
+device. See [the method and grid](../METHODS.md#optional-pareto-tails).
+
+Set `SceptreOptions::pareto_fallback` to `ParetoFallback::native` or
+`ParetoFallback::counted` in C++, or leave it unset for the defaults.
+The returned `ParetoRule::fallback` records the training policy.
 
 In C++, give a new `rapidglm::ParetoCalibration` a map of target names to
 fold IDs. Assign its address to `SceptreOptions::pareto_controls` for the

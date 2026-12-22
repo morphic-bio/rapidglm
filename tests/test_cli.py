@@ -944,7 +944,32 @@ class CLI(unittest.TestCase):
         counted = dict(approximation="no_approximation")
         yes_rule, yes = train("yes", **counted)
         one_rule, one = train("one", fractional_assignments=True, **counted)
+        self.assertEqual(yes.pop("pareto_fallback"), "native")
+        self.assertEqual(one.pop("pareto_fallback"), "counted")
         self.assertEqual(yes, one)
+        for name, opts, text in [
+            ("bad_option", dict(pareto_fallback="random", pareto_controls=controls), "native or counted"),
+            ("bad_use", dict(pareto_fallback="counted"), "needs pareto_controls"),
+            ("bad_policy", dict(pareto_fallback="native", fractional_assignments=True,
+                                pareto_rule=one_rule), "requires pareto_fallback counted"),
+            ("bad_count", dict(pareto_fallback="counted", pareto_rule=yes_rule), "frozen rule"),
+            ("bad_native", dict(pareto_rule=one_rule), "frozen rule"),
+            ("bad_fraction", dict(fractional_assignments=True, pareto_rule=yes_rule), "frozen rule"),
+        ]:
+            proc, _, _ = self.sceptre_run(name, config, **opts)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn(text, proc.stderr)
+        legacy = self.file("legacy-rule.json", json.dumps(yes))
+        self.assertEqual(run("legacy", pareto_rule=legacy), run("current", pareto_rule=yes_rule))
+        rule, policy = train("binary_counted", pareto_fallback="counted")
+        self.assertEqual(policy["pareto_fallback"], "counted")
+        direct = run("direct", pareto_fallback="counted", pareto_rule=rule)
+        for n in (1, 4, 16):
+            self.assertEqual(direct, run(f"count{n}", threads=n,
+                                         pareto_rule=rule, pareto_fallback="counted"))
+            self.assertEqual(direct, run(f"tile{n}", threads=n, tile_targets=2,
+                                         checkpoint_dir=str(self.root / f"ck{n}"),
+                                         pareto_rule=rule, pareto_fallback="counted"))
         self.assertEqual(run("yes_apply", pareto_rule=yes_rule, **counted),
                          run("one_apply", pareto_rule=one_rule, fractional_assignments=True,
                              **counted))

@@ -146,6 +146,11 @@ int main(int argc, char **argv) {
         require(!tier2 || gpu_crt, "gasperini_tier2 requires RAPIDGLM_GPU=crt");
         const bool train_pareto = config.count("pareto_controls");
         const bool apply_pareto = config.count("pareto_rule");
+        std::optional<ParetoFallback> fallback;
+        if (config.count("pareto_fallback")) {
+            require(train_pareto || apply_pareto, "pareto_fallback needs pareto_controls or pareto_rule");
+            fallback = io::parse_fallback(config);
+        }
         std::unique_ptr<ParetoCalibration> training;
         std::optional<ParetoRule> frozen;
         if (train_pareto || apply_pareto) {
@@ -560,6 +565,7 @@ int main(int argc, char **argv) {
             SceptreOptions o;
             o.pareto_controls = training.get();
             o.pareto_rule = frozen;
+            o.pareto_fallback = fallback;
             o.model = options;
             o.null_model = null_model == "sceptre" ? FitMethod::sceptre_null : FitMethod::direct;
             o.threads = threads;
@@ -661,6 +667,8 @@ int main(int argc, char **argv) {
             o.resampling.confirm = io::confirm_draws(config, o.resampling);
             confirm = o.resampling.confirm;
             o.fractional_assignments = fractional;
+            if (training || frozen)
+                (void)o.counted_fallback();
             o.presence_strata = presence_strata;
             o.fractional_effect = fractional_effect == "mixture" ? FractionalEffect::mixture
                                                                  : FractionalEffect::log_linear;
@@ -1042,7 +1050,9 @@ int main(int argc, char **argv) {
             record << ",\n  \"bulk_call_seconds\": " << std::setprecision(17) << bulk_call_seconds;
         if (training || frozen) {
             record << ",\n  \"pareto\": {\"mode\":\"" << (training ? "train" : "apply") << "\",";
-            io::rule_fields(record, training ? training->rule() : *frozen);
+            const auto rule = training ? training->rule() : *frozen;
+            io::rule_fields(record, rule);
+            record << ",\"pareto_fallback\":\"" << io::fallback_name(rule) << "\"";
             record << "}";
         }
 #ifdef RAPIDGLM_LAPACK_SOLVES

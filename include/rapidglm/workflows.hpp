@@ -506,6 +506,18 @@ struct SceptreOptions {
     // The collector is owned by the caller and lives for the duration of sceptre().
     ParetoCalibration *pareto_controls = nullptr;
     std::optional<ParetoRule> pareto_rule;
+    std::optional<ParetoFallback> pareto_fallback;
+    bool counted_fallback() const {
+        const auto policy = pareto_fallback.value_or(
+            fractional_assignments ? ParetoFallback::counted : default_binary_fallback);
+        require(policy == ParetoFallback::native || policy == ParetoFallback::counted,
+                "invalid pareto_fallback");
+        require(!fractional_assignments || policy == ParetoFallback::counted,
+                "fractional_assignments requires pareto_fallback counted");
+        require(!pareto_rule || policy == pareto_rule->fallback,
+                "pareto_fallback differs from the frozen rule. Use the training policy or refit");
+        return policy == ParetoFallback::counted;
+    }
 };
 struct PairResult {
     std::size_t response = 0;
@@ -948,7 +960,10 @@ inline SceptreSetup sceptre_setup(const Matrix &design, const Responses &respons
                     o.presence_strata <= detail::PresenceValues::max_strata,
                 "presence_strata must be from 1 to 256");
     }
+    require(!o.pareto_fallback || o.pareto_rule || o.pareto_controls,
+            "pareto_fallback needs pareto_controls or pareto_rule");
     if (o.pareto_rule || o.pareto_controls) {
+        (void)o.counted_fallback();
         require(!(o.pareto_rule && o.pareto_controls), "train or apply a Pareto rule, not both");
         require(o.high_moi && o.crt && o.integration == Integration::union_guides &&
                     o.resampling.side == Side::both &&
@@ -2152,21 +2167,21 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         r.draws = result.draws;
         r.approximation = result.used_approximation;
         if (o.pareto_controls)
-            o.pareto_controls->observe(r.target, result, o.fractional_assignments);
+            o.pareto_controls->observe(r.target, result, o.counted_fallback());
         if (o.pareto_rule) {
             r.native_p = result.p_value;
             if (pareto::selected(result)) {
                 const auto fit =
                     pareto::model(pareto::scores(result), r.statistic, o.pareto_rule->q);
                 const auto estimate = fit.predict(
-                    pareto::fallback(result, o.resampling.side, o.fractional_assignments),
+                    pareto::fallback(result, o.resampling.side, o.counted_fallback()),
                     *o.pareto_rule);
                 r.p_value = estimate.p;
                 r.pareto_status = estimate.status;
                 if (estimate.status == ParetoStatus::tail)
                     r.approximation = true;
                 if (estimate.status == ParetoStatus::central ||
-                    (o.fractional_assignments && pareto::is_fallback(estimate.status)))
+                    (o.counted_fallback() && pareto::is_fallback(estimate.status)))
                     r.approximation = false;
             }
         }

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add `pareto_fallback` to the CLI and C++ control training and application.
+  Yes/no guides retain `native` by default and accept `counted`. Fractional
+  assignments require `counted`. Rules now store the policy and reject a
+  mismatch. Existing v1.8.0 rules imply `native`.
+
 - Add `fractional_assignments` to the high-MOI SCEPTRE workflow (C++ and CLI,
   off by default): the assignment matrix may hold values in (0, 1] supplied by
   the user. Score, effect fits and pair QC use them, and the CRT gives redrawn

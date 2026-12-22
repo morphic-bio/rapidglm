@@ -867,23 +867,22 @@ Outside, choose the observed side, multiply its fitted scale by the selected
 multiplier and increase its shape by the selected addition, capped at one.
 For excess `x`, adjusted scale `s` and shape `k`, the two-sided estimate is
 `2 (m/n) (1 + k x/s)^(-1/k)`, evaluated with `log1p` and the exponential
-limit at zero shape. Keep the native probability if either fit fails, the
+limit at zero shape. The fallback policy applies if either fit fails, the
 observation reaches a finite endpoint before or after adjustment, or the
 estimate is nonfinite or rounds to zero.
 
-With `fractional_assignments` the fits, the inclusion rule, the grid and the
-control selection are the same, applied to the null scores of the fractional
-draws. One thing differs: where a fit is not used (`fit_fallback`,
-`endpoint_fallback` or `probability_fallback`) and the native probability came
-from the skew-normal tail, it is replaced by the counted probability of the
-draws the pair already has, `2 (1 + b) / (1 + B)` capped at one, with `b` the
-smaller number of `B` draws at or beyond the observed score. Far beyond the
-draws a skew-normal tail can be orders of magnitude smaller than any number of
-those draws can show, and a Pareto rule that could not be applied would leave
-such a value in the results. The counted value needs no further draws. It is
-also the value counted when the rule is selected on the controls, and
-`p_native` still reports the skew-normal one. Yes/no calls keep the native
-probability.
+For binary assignments the default `pareto_fallback` is `native`, which
+retains the original probability. The optional `counted` policy uses
+`2 (1 + b) / (1 + B)` capped at one for a skew-normal fallback, where b
+is the smaller of the two numbers of draws at or beyond the observed score
+among B draws. An already counted result stays unchanged. Fractional
+assignments always use `counted`. A skew-normal extrapolation can be far
+smaller than the resolution of the sampled scores. The minimum counted
+probability is 2/(B + 1), which can limit discoveries in large families.
+More draws lower that bound. GPU acceleration can help increase the draw
+budget. The control grid and application use the same recorded policy,
+and `p_native` retains the original probability. The inclusion rule,
+tail fits and grid are the same for both policies.
 
 **Control selection.** Pool counts over tested pairs in the declared control
 panel, including unchanged pairs and fallbacks. Evaluate all 108 combinations.

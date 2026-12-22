@@ -10,8 +10,11 @@ namespace rapidglm {
 
 // A dataset's controls select three settings. Thresholds, shape, scale and tail
 // masses are always estimated separately from the null scores of each pair.
+enum class ParetoFallback { native, counted };
+inline constexpr auto default_binary_fallback = ParetoFallback::native;
 struct ParetoRule {
     double q, scale_multiplier, shape_addition;
+    ParetoFallback fallback = ParetoFallback::native;
 };
 
 enum class ParetoStatus { native, tail, central, fit_failed, endpoint, invalid_probability };
@@ -295,6 +298,7 @@ class ParetoCalibration {
     std::map<std::string, std::size_t> targets_;
     std::map<std::size_t, Fold> folds_;
     std::mutex mutex_;
+    std::optional<bool> counted_;
 
   public:
     explicit ParetoCalibration(std::map<std::string, std::size_t> targets)
@@ -306,9 +310,15 @@ class ParetoCalibration {
     const auto &targets() const {
         return targets_;
     }
-    // counted_fallback: see pareto::fallback (fractional assignments).
+    // Keep the policy with the fitted rule. Never mix control panels.
+    void set_fallback(bool counted) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        require(!counted_ || *counted_ == counted, "mixed Pareto fallback policies in training");
+        counted_ = counted;
+    }
     void observe(const std::string &target, const ResampleResult &r,
                  bool counted_fallback = false) {
+        set_fallback(counted_fallback);
         const auto fold = targets_.at(target);
         if (!pareto::selected(r)) {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -357,7 +367,10 @@ class ParetoCalibration {
         const auto g = grid();
         require(std::any_of(g.begin(), g.end(), [](const auto &c) { return c.fitted > 0; }),
                 "no usable Pareto tails in training controls");
-        return pareto::candidate(pareto::best(g));
+        auto winner = pareto::candidate(pareto::best(g));
+        if (counted_.value_or(false))
+            winner.fallback = ParetoFallback::counted;
+        return winner;
     }
 };
 } // namespace rapidglm

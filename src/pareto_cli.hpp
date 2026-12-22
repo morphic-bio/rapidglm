@@ -20,6 +20,18 @@ inline std::map<std::string, std::size_t> read_pareto_controls(const std::string
     return targets;
 }
 
+inline ParetoFallback parse_fallback(const Tree &t) {
+    require(t.count("pareto_fallback") == 1 && t.get_child("pareto_fallback").empty(),
+            "expected a single pareto_fallback value");
+    const auto value = t.get<std::string>("pareto_fallback");
+    require(value == "native" || value == "counted", "pareto_fallback must be native or counted");
+    return value == "counted" ? ParetoFallback::counted : ParetoFallback::native;
+}
+
+inline const char *fallback_name(const ParetoRule &rule) {
+    return rule.fallback == ParetoFallback::counted ? "counted" : "native";
+}
+
 inline ParetoRule read_pareto_rule(const std::string &path) {
     Tree t;
     auto stream = input(path);
@@ -38,6 +50,8 @@ inline ParetoRule read_pareto_rule(const std::string &path) {
     }
     ParetoRule rule{t.get<double>("q"), t.get<double>("scale_multiplier"),
                     t.get<double>("shape_addition")};
+    if (t.count("pareto_fallback"))
+        rule.fallback = parse_fallback(t);
     pareto::validate(rule);
     return rule;
 }
@@ -55,6 +69,7 @@ inline void write_pareto_rule(const std::string &path, const ParetoCalibration &
     tiles::write_atomically(path, [&](std::ostream &out) {
         out << "{\n  \"schema\":\"rapidglm-pareto-v1\",\n  ";
         rule_fields(out, winner);
+        out << ",\n  \"pareto_fallback\":\"" << fallback_name(winner) << "\"";
         out << ",\n  \"targets\":" << training.targets().size() << ",\"tested\":" << grid[0].pairs
             << ",\n  \"controls_sha1\":\"" << controls_hash << "\",\"pairs_sha1\":\"" << pairs_hash
             << "\",\n  \"levels\":[0.01,0.001,0.0001],\n  \"grid\":[";
