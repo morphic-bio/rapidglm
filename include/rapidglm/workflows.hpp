@@ -387,6 +387,11 @@ struct CellQC {
 // How a pair's null is started with non-targeting controls and the SCEPTRE
 // null model (SceptreOptions::null_start).
 enum class NullStart { refine, cold };
+// The effect estimate of a fractional exposure g. log_linear: the GLM with g as
+// a covariate, mean mu0 exp(g b). mixture: mean mu0 (1 + g (exp(b) - 1)), the
+// average over cells that carry the guide (fold change exp(b)) with probability
+// g; one parameter, with mu0 and theta held at the null fit.
+enum class FractionalEffect { log_linear, mixture };
 struct SceptreOptions {
     bool high_moi = false, nt_controls = true, crt = false, cell_qc = true, assignment_qc = true,
          bonferroni_adjustment = false, parallel_draws = true, parallel_pairs = true,
@@ -439,9 +444,10 @@ struct SceptreOptions {
     // pairs one by one in the pair pipeline (false), which is also used with
     // shared_screen, sequential_screen or early_stop.
     bool batch_scoring = true;
-    // The assignment matrix holds presence values in (0, 1], the probability
-    // that the guide is in the cell, instead of yes/no calls. A test's
-    // exposure g is 1 - prod(1 - presence) over its guides; the score and
+    // The assignment matrix holds values in (0, 1] supplied by the caller (the
+    // presence of each guide in each cell) instead of yes/no calls. They are
+    // used as given; nothing here assumes how they were obtained. A test's
+    // exposure g is 1 - prod(1 - value) over its guides; the score and
     // information are g' s and the g' W g form, and effect fits use the same
     // g. Pair QC needs sum g and sum (1 - g) over the cells with a nonzero
     // response to reach min_nonzero. The CRT redraws which cells have any
@@ -452,6 +458,8 @@ struct SceptreOptions {
     // Strata of the fitted presence probability within which the redrawn cells
     // take the observed values (1: all of them), 1 to 256.
     std::size_t presence_strata = 1;
+    // Only with fractional_assignments; the test is the same for both.
+    FractionalEffect fractional_effect = FractionalEffect::log_linear;
     StreamKeys stream_keys = StreamKeys::identity;
     // With identity keys: one ID per response column (any distinct strings that
     // stay with the response, such as gene or peak names). Empty: the column
@@ -933,6 +941,9 @@ inline SceptreSetup sceptre_setup(const Matrix &design, const Responses &respons
                 "fractional assignments need CRT resampling with complement controls");
         require(!o.pareto_rule && !o.pareto_controls,
                 "Pareto tails are not supported with fractional assignments");
+        require(o.fractional_effect == FractionalEffect::log_linear ||
+                    o.model.family != Family::gaussian,
+                "the mixture effect needs a count family");
         require(o.presence_strata >= 1 &&
                     o.presence_strata <= detail::PresenceValues::max_strata,
                 "presence_strata must be from 1 to 256");
@@ -984,6 +995,8 @@ inline SceptreSetup sceptre_setup(const Matrix &design, const Responses &respons
                                                   o.model.ridge == 0 && !o.model.nb_warm_start),
             "the SCEPTRE null model (default) requires unpenalized NB with ML dispersion and "
             "no NB warm start; use FitMethod::direct for other response models");
+    require(o.fractional_assignments || o.fractional_effect == FractionalEffect::log_linear,
+            "the mixture effect needs fractional_assignments");
     const auto n = responses.rows;
     std::map<std::string, std::vector<std::size_t>> targets;
     std::set<std::string> guide_ids;
@@ -1006,6 +1019,7 @@ inline SceptreSetup sceptre_setup(const Matrix &design, const Responses &respons
             else if (!(value > 0 && value <= 1)) {
                 // Named as in the guides x cells MatrixMarket file, 1-based.
                 std::ostringstream message;
+                message.precision(17);
                 message << "presence values must be in (0, 1]: assignments row " << j + 1
                         << " (guide " << guides[j].id << "), column "
                         << assignments.row_index[k] + 1 << " (cell) holds " << value;
@@ -1127,6 +1141,60 @@ inline SceptreSetup sceptre_setup(const Matrix &design, const Responses &respons
         task.target_context = target_keys.emplace(task.guides, target_keys.size()).first->second;
     setup.target_contexts = target_keys.size();
     return setup;
+}
+// FractionalEffect::mixture: the maximum likelihood b of the NB (or Poisson,
+// theta infinite) mean mu0 (1 + g (exp(b) - 1)) over the cells with g > 0,
+// with the null's means mu0 and theta held. The standard error is from the
+// expected information and takes mu0 and theta as known. No finite estimate
+// (the likelihood rises as exp(b) goes to 0 or without bound) leaves both
+// missing.
+inline void record_mixture_effect(PairResult &r, const Matrix &x, const Vector &y,
+                                  const Vector &g, const FitResult &null,
+                                  const FitOptions &options) {
+    const Vector offset = options.offset.empty() ? Vector(x.rows, 0) : options.offset;
+    // Both null models use the log link.
+    const Vector mu0 = means(x, null.coefficients, offset, Family::poisson);
+    const double theta = null.family == Family::negative_binomial && !null.theta_boundary &&
+                                 null.theta > 0 && std::isfinite(null.theta)
+                             ? null.theta
+                             : std::numeric_limits<double>::infinity();
+    std::vector<std::size_t> cells;
+    for (std::size_t i = 0; i < g.size(); ++i)
+        if (g[i] > 0 && (options.weights.empty() || options.weights[i] > 0))
+            cells.push_back(i);
+    // Score and expected information in b.
+    const auto at = [&](double b) {
+        const double change = std::expm1(b), fold = std::exp(b);
+        double score = 0, information = 0;
+        for (auto i : cells) {
+            const double a = options.weights.empty() ? 1 : options.weights[i];
+            const double m = mu0[i] * (1 + g[i] * change), slope = mu0[i] * g[i] * fold;
+            const double variance = m * (1 + m / theta);
+            score += a * slope * (y[i] - m) / variance;
+            information += a * slope * slope / variance;
+        }
+        return std::make_pair(score, information);
+    };
+    r.log2fc = r.log2fc_se = nan;
+    double low = -30, high = 30;
+    if (cells.empty() || !(at(low).first > 0) || !(at(high).first < 0))
+        return;
+    double b = 0;
+    for (int iteration = 0; iteration < 200; ++iteration) {
+        const auto [score, information] = at(b);
+        (score > 0 ? low : high) = b;
+        // Scoring step, halving the bracket when it would leave it.
+        double next = b + score / information;
+        if (!(next > low && next < high))
+            next = (low + high) / 2;
+        const bool done = std::abs(next - b) < 1e-11;
+        b = next;
+        if (done)
+            break;
+    }
+    const double log2 = std::log(2.0);
+    r.log2fc = b / log2;
+    r.log2fc_se = 1 / std::sqrt(at(b).second) / log2;
 }
 // The presence of an element in every cell, 1 - prod(1 - p) over its guides,
 // as v + p (1 - v): a single guide keeps its values bit for bit, 1 stays 1
@@ -2115,9 +2183,12 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                 for (std::size_t k = 0; k < job.treated->size(); ++k)
                     job.g[(*job.treated)[k]] = job.presence ? (*job.presence)[k] : 1;
             }
-            detail::record_effect(
-                r, fit_effect_model(*job.x, y, job.g, null, job.options, o.warm_start_effects),
-                job.options, job.x->cols);
+            if (o.fractional_effect == FractionalEffect::mixture)
+                detail::record_mixture_effect(r, *job.x, y, job.g, null, job.options);
+            else
+                detail::record_effect(
+                    r, fit_effect_model(*job.x, y, job.g, null, job.options, o.warm_start_effects),
+                    job.options, job.x->cols);
         } else if (o.effect_fits == EffectFits::significant)
             effect_starts[job.task_id] = std::make_unique<FitResult>(detail::effect_start(null));
     };
@@ -2741,6 +2812,14 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             if (shard.results) {
                 const auto *null = o.nt_controls ? nullptr : shared_null(task.pair.response);
                 start = detail::effect_start(null ? *null : fit_null(x, y, options));
+            }
+            if (o.fractional_effect == FractionalEffect::mixture) {
+                if (start.coefficients.size() != x.cols) {
+                    const auto *null = shared_null(task.pair.response);
+                    start = detail::effect_start(null ? *null : fit_null(x, y, options));
+                }
+                detail::record_mixture_effect(r, x, y, g, start, options);
+                return;
             }
             detail::record_effect(r,
                                   fit_effect_model(x, y, g, start, options, o.warm_start_effects),

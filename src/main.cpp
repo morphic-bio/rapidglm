@@ -146,6 +146,9 @@ int main(int argc, char **argv) {
         require(!tier2 || gpu_crt, "gasperini_tier2 requires RAPIDGLM_GPU=crt");
         const bool train_pareto = config.count("pareto_controls");
         const bool apply_pareto = config.count("pareto_rule");
+        require(!(train_pareto || apply_pareto) ||
+                    !config.get<bool>("fractional_assignments", false),
+                "Pareto tails are not supported with fractional_assignments");
         std::unique_ptr<ParetoCalibration> training;
         std::optional<ParetoRule> frozen;
         if (train_pareto || apply_pareto) {
@@ -323,15 +326,20 @@ int main(int argc, char **argv) {
             require(!gpu_crt && !gpu_direct && !adaptive && !tier2,
                     "fractional_assignments runs on the CPU only: unset RAPIDGLM_GPU, gpu_direct, "
                     "gasperini_tier2 and adaptive_empirical");
-            require(!train_pareto && !apply_pareto,
-                    "Pareto tails are not supported with fractional_assignments");
         }
         io::require(!config.count("presence_strata") || fractional,
                     "presence_strata needs fractional_assignments");
+        const auto fractional_effect =
+            config.get<std::string>("fractional_effect", "log_linear");
+        io::require(!config.count("fractional_effect") || fractional,
+                    "fractional_effect needs fractional_assignments");
+        require(fractional_effect == "log_linear" || fractional_effect == "mixture",
+                "fractional_effect must be log_linear/mixture");
         for (const char *key : {"reuse_draws",
                                 "null_start",
                                 "fractional_assignments",
                                 "presence_strata",
+                                "fractional_effect",
                                 "batch_scoring",
                                 "shared_screen",
                                 "shared_screen_p",
@@ -657,6 +665,8 @@ int main(int argc, char **argv) {
             confirm = o.resampling.confirm;
             o.fractional_assignments = fractional;
             o.presence_strata = presence_strata;
+            o.fractional_effect = fractional_effect == "mixture" ? FractionalEffect::mixture
+                                                                 : FractionalEffect::log_linear;
             if (fractional)
                 for (double v : assignments.values) {
                     ++presence_entries;
@@ -1110,7 +1120,9 @@ int main(int argc, char **argv) {
             record << ",\n  \"score_numerator\": ";
             io::quoted(record,
                        null_model == "sceptre" ? "sceptre_uncorrected" : "nuisance_projected");
-            record << ",\n  \"effect_fit_method\": \"direct_glm\"";
+            record << ",\n  \"effect_fit_method\": "
+                   << (fractional_effect == "mixture" ? "\"mixture_one_parameter\""
+                                                      : "\"direct_glm\"");
             if (fractional)
                 record << ",\n  \"assignment_mode\": \"presence\",\n  \"presence_strata\": "
                        << presence_strata << ",\n  \"presence_entries\": " << presence_entries
