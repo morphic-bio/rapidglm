@@ -45,7 +45,7 @@ class Solver {
 
 // Bernoulli logit assignment fits share an unweighted design with a leading
 // intercept. Each row of xy contains a target's X'y in design column order.
-constexpr int assignment_columns = 6, assignment_batch = 4096;
+constexpr int assignment_columns = 7, assignment_batch = 4096;
 struct Assignment {
     double beta[assignment_columns];
     int status, evaluations; // zero status means converged, otherwise retry on CPU

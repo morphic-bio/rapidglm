@@ -14,7 +14,7 @@ using namespace rapidglm;
 inline void plan_device(const Matrix &design, SceptreOptions &o) {
     using namespace gpu_trial;
     using Table = rapidglm::detail::AliasTable;
-    if (design.rows > Table::max_cells || design.cols > 6)
+    if (design.rows > Table::max_cells || design.cols > 7)
         cpu_reason = "kernel_limits";
     else {
         const char *key = "RAPIDGLM_GPU_WORKSPACE_MB";
@@ -24,7 +24,7 @@ inline void plan_device(const Matrix &design, SceptreOptions &o) {
         require(rc == cudaSuccess || rc == cudaErrorMemoryAllocation,
                 "cannot query free CUDA memory");
         const auto table = Table::counts + Table::slots(design.rows);
-        const auto worker = sizeof(double) * (crt_tuning.scores + table + 8 * design.rows + 64);
+        const auto worker = sizeof(double) * (crt_tuning.scores + table + (design.cols + 2) * design.rows + 64);
         // Leave headroom for the module, kernels and batched fitting.
         const auto reserve = std::size_t(256) << 20;
         const auto usable = std::min(free, limit);

@@ -45,7 +45,7 @@ Omit custom budgets and screening options. The recorded base budgets
 `[499, 199999]` apply to controls. Discovery depths appear in the plan
 and routing files. Tier 2, grid generation, family overrides, tiled runs,
 resume and fitted tails are incompatible. The device path supports at
-most six design columns and one million cells.
+most seven design columns and one million cells.
 
 ## Which draws count
 

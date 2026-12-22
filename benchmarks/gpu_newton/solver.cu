@@ -1026,7 +1026,7 @@ __global__ void assignment_rows(const double *xt, int n, int p, const Assignment
     collapse(sums, partial + (f * gridDim.x + blockIdx.x) * aw, 0, aw);
 }
 
-// The scaled information matrix has unit diagonal and at most six rows.
+// The scaled information matrix has unit diagonal and at most seven rows.
 // Estimate a lower bound on its reciprocal condition number from
 // ||A||_1 <= p and ||A^-1||_1 <= sqrt(p) * ||L^-1||_F^2.
 __device__ bool assignment_direction(const double *gram, double *delta, int p) {
@@ -1082,11 +1082,12 @@ __global__ void assignment_step(AssignmentState *states, const double *partial, 
     if (fit.status != 2)
         return;
     __shared__ double sums[aw];
-    if (lane < aw) {
+    // Seven columns need 36 sufficient statistics, more than one warp.
+    for (int k = lane; k < aw; k += blockDim.x) {
         double val = 0;
         for (int i = 0; i < segments; ++i)
-            val += partial[(f * segments + i) * aw + lane];
-        sums[lane] = val;
+            val += partial[(f * segments + i) * aw + k];
+        sums[k] = val;
     }
     __syncthreads();
     if (lane)

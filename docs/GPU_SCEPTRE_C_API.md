@@ -87,7 +87,7 @@ is outside this API.
 ## Execution and limits
 
 - Use high MOI, CRT, complement controls and batched scoring, with at most
-  six design columns including the intercept and one million input cells.
+  seven design columns including the intercept and one million input cells.
   Select the first visible device with `CUDA_VISIBLE_DEVICES` before startup.
   The current device must be logical device 0.
 - The binding configures compact NB null fits and binomial guide assignment

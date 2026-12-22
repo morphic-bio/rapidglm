@@ -1637,7 +1637,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     std::vector<FitResult> cuda_nulls;
     const bool prefit = gpu_trial::mode == gpu_trial::Mode::crt && o.high_moi && o.crt &&
                         !o.nt_controls && o.null_model == FitMethod::sceptre_null && !shard.nulls &&
-                        cells.size() <= 1000000 && common_design.cols <= 6 &&
+                        cells.size() <= 1000000 && common_design.cols <= 7 &&
                         gpu_trial::fit_allowed(common_design, common_options);
     auto prepare_nulls = [&](int pack_threads) {
         cuda_nulls.resize(batches.size());
@@ -2312,7 +2312,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         std::shared_ptr<const gpu_trial::CrtCache> crt_cache;
         if ((gpu_trial::crt_mode == gpu_trial::CrtMode::fused ||
              gpu_trial::crt_mode == gpu_trial::CrtMode::packed) &&
-            !reuse_draws && common_design.cols <= 6 && cells.size() <= 1000000) {
+            !reuse_draws && common_design.cols <= 7 && cells.size() <= 1000000) {
             std::vector<std::size_t> uses(setup.target_contexts);
             for (const auto &batch : batches)
                 for (auto i : batch)
@@ -2581,7 +2581,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
 #endif
                 if (gpu_trial::mode == gpu_trial::Mode::crt && !reuse_draws &&
                     job->sampler->hazard && job->sampler->hazard->buckets &&
-                    job->binary->stride <= 8 && cells.size() <= 1000000) {
+                    job->binary->stride <= 9 && cells.size() <= 1000000) {
                     const auto &w = *job->binary;
                     if (resident != &w) {
                         flush_gpu();

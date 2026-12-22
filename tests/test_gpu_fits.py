@@ -223,6 +223,25 @@ class ApplicationFits(unittest.TestCase):
             reuse_draws=False, batch_scoring=True, budgets=[99, 499, 17003], screen=0.5)
         return cfg
 
+    def test_seven_column_hazard_and_assignment(self):
+        cfg = self.sparse_crt(9)
+        rng = random.Random(550)
+        cfg.update(design=self.data.file("seven.tsv", "".join(
+            "1\t" + "\t".join(str(rng.gauss(0, 1)) for _ in range(6)) + "\n"
+            for _ in range(360))), budgets=[1023], screen=0)
+        for sampler, modes in (("hazard", ("sums", "project", "resident", "packed")),
+                               ("alias_philox", ("fused",))):
+            cfg["crt_draw"] = sampler
+            _, expected = self.invoke("sceptre", cfg, None)
+            for mode in modes:
+                with self.subTest(crt=mode):
+                    rec, actual = self.invoke("sceptre", cfg, "compact", None if mode == "fused" else mode,
+                                              assignment=True)
+                    self.assertEqual(rec["gpu_assignment"]["attempted"], 9)
+                    self.assertEqual(rec["gpu_assignment"]["cpu_retries"], 0)
+                    self.assertEqual(rec["gpu_trial"]["crt_mode"], mode)
+                    self.compare(expected, actual)
+
     def test_packed_hazard_cache_and_grouped_scoring(self):
         # At 16 bytes per cell a 1 MiB cache holds 182 of these 200 targets.
         n = 200

@@ -112,6 +112,33 @@ class AdaptiveEmpirical(unittest.TestCase):
             self.assertEqual(rec["gpu_trial"]["direct_counted_pairs"], 2 if label=="mixed" else 0)
             self.assertEqual(cpu, gpu)
 
+    def test_seven_column_mixed_crt(self):
+        import random
+        rng = random.Random(402)
+        # Spread each treatment across three batches to avoid separation.
+        rows = [[1, int(i % 7 % 3 == 1), int(i % 7 % 3 == 2)] +
+                [rng.uniform(-1, 1) for _ in range(5)] for i in range(360)]
+        def design(width):
+            return self.data.file(f"design{width}.tsv", "".join(
+                "\t".join(map(str, row[:width])) + "\n" for row in rows))
+        self.cfg["design"] = design(7)
+        opts = dict(budgets=[4095], screen=0, approximation="no_approximation",
+                    reuse_draws=False, crt_draw="alias_philox")
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("RAPIDGLM_GPU")}
+        with patch.dict(os.environ, clean, clear=True):
+            cpu, _ = self.execute("host7", **opts)
+            os.environ["RAPIDGLM_GPU"] = "crt"
+            for width in ("32", "64"):
+                os.environ["RAPIDGLM_GPU_CRT_TARGETS"] = width
+                gpu, rec = self.execute("device7_" + width, gpu_direct=True, **opts)
+                self.assertEqual(rec["gpu_trial"]["device_counted_pairs"], 6, (rec["gpu_trial"], gpu))
+                self.assertEqual(rec["gpu_trial"]["direct_counted_pairs"], 2)
+                self.assertEqual(cpu, gpu)
+            self.cfg["design"] = design(8)
+            _, rec = self.execute("host8", gpu_direct=True, **opts)
+            self.assertEqual(rec["gpu_trial"]["fallback"], "kernel_limits")
+            self.assertEqual(rec["gpu_trial"]["crt_draws"], 0)
+
     def test_separation_and_no_promotions(self):
         # The first target is perfectly separated. The second is unrelated
         # to the response. Both pass expression QC, only one receives draws.

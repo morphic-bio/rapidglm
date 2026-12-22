@@ -291,13 +291,13 @@ struct SceptreExecution : ApplicationExecution {
     void configure(SceptreOptions &o, const rapidglm_sceptre_options &c, int device, bool tier2,
                    const Matrix &x) {
         const bool eligible =
-            o.high_moi && o.crt && !o.nt_controls && o.batch_scoring && x.cols <= 6 &&
+            o.high_moi && o.crt && !o.nt_controls && o.batch_scoring && x.cols <= 7 &&
             x.rows <= 1000000 &&
             (c.crt_draw == RAPIDGLM_CRT_HAZARD || c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX ||
              c.crt_draw == RAPIDGLM_CRT_HAZARD_PHILOX);
         select(device, eligible,
                "CUDA requires high-MOI batched CRT, complement controls, hazard "
-               "or Philox sampling, <=6 design columns and <=1000000 cells");
+               "or Philox sampling, <=7 design columns and <=1000000 cells");
         require(cuda || !tier2, "gasperini_tier2 requires eligible device=cuda or device=auto");
         auto &r = o.resampling;
         if (c.approximate == RAPIDGLM_APPROXIMATE_AUTO)

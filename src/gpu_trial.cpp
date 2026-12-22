@@ -203,9 +203,9 @@ struct Pair {
 };
 template <std::size_t N> struct Tile {
     Pair jobs[N];
-    double inverse[36], correction[6], scale;
+    double inverse[49], correction[7], scale;
 };
-static_assert(sizeof(Pair) == 56 && sizeof(Tile<32>) == 2136 && sizeof(Tile<64>) == 3928);
+static_assert(sizeof(Pair) == 56 && sizeof(Tile<32>) == 2248 && sizeof(Tile<64>) == 4040);
 struct Worker {
     cudaStream_t stream{};
     cublasHandle_t handle{};
@@ -831,13 +831,13 @@ void projected_group(const BinaryScoreWorkspace &model, const CrtJob *jobs, cons
                      std::size_t size, ResampleResult *results) {
     auto &w = worker();
     const auto &m = module();
-    require(size && size <= N && model.columns <= 6, "unsupported CUDA CRT tile");
+    require(size && size <= N && model.columns <= 7, "unsupported CUDA CRT tile");
     Tile<N> tile{};
     int p = model.columns;
     for (int i = 0; i < p; ++i) {
         tile.correction[i] = model.correction[i];
         for (int j = 0; j < p; ++j)
-            tile.inverse[i * 6 + j] = model.inverse(i, j);
+            tile.inverse[i * 7 + j] = model.inverse(i, j);
     }
     tile.scale = model.scale;
     int raw = crt_mode == CrtMode::sums;
