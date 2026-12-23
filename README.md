@@ -38,7 +38,10 @@ Peak memory fell from 301.9 GiB to 38.8 GiB, a **7.8-fold reduction**.
 [Benchmark settings and agreement](docs/GPU_CRT.md) ·
 [Adaptive whole-screen benchmark](benchmarks/gpu_newton/adaptive_projection/README.md)
 
-## CUDA in RapidGLM 1.8.0
+## CUDA in RapidGLM 1.9.0
+
+The 1.9.0 candidate supports seven design columns and optional counted
+Pareto calibration for binary adaptive confirmation. The [adaptive guide](docs/GPU_ADAPTIVE.md#optional-calibrated-confirmation) describes the training budget, held-out checks and CPU fallback.
 
 Choose the standard Linux x86_64 archive for CPU use. The separate
 `linux-x86_64-cuda12` archive adds CUDA support to `bin/rapidglm` and

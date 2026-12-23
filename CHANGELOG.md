@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.0 (unreleased)
 
 - Apply a counted binary Pareto rule during adaptive confirmation in
   the CUDA CLI and its CPU fallback. Fit the first 199,999 scores and

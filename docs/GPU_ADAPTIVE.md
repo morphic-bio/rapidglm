@@ -7,7 +7,7 @@ the same. The C, Python and R interfaces do not expose this mode.
 
 ## Run
 
-Build the [CUDA CLI](../README.md#cuda-in-rapidglm-180). Start with a
+Build the [CUDA CLI](../README.md#cuda-in-rapidglm-190). Start with a
 [high-MOI SCEPTRE configuration](CLI.md) containing a count matrix,
 design, assignments, guides, an explicit pair list and a fresh output
 prefix. Add these fields, replacing the example planning values with
