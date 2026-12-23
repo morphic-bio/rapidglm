@@ -59,6 +59,14 @@ inline ParetoRule read_pareto_rule(const std::string &path) {
         require(kind == "binary" || kind == "fractional", "invalid assignment_kind in frozen rule");
         rule.fractional_assignments = kind == "fractional";
     }
+    if (t.count("learned_draws")) {
+        const auto value = t.get<std::string>("learned_draws");
+        const auto end = value.data() + value.size();
+        const auto parsed = std::from_chars(value.data(), end, rule.learned_draws);
+        require(t.count("learned_draws") == 1 && t.get_child("learned_draws").empty() &&
+                    parsed.ec == std::errc() && parsed.ptr == end,
+                "invalid learned_draws in frozen rule");
+    }
     pareto::validate(rule);
     return rule;
 }
@@ -82,6 +90,7 @@ inline void write_pareto_rule(const std::string &path, const ParetoCalibration &
         rule_fields(out, winner);
         out << ",\n  \"assignment_kind\":\"" << assignment_kind(winner) << "\"";
         out << ",\n  \"pareto_fallback\":\"" << fallback_name(winner) << "\"";
+        out << ",\n  \"learned_draws\":" << winner.learned_draws;
         out << ",\n  \"targets\":" << training.targets().size() << ",\"tested\":" << grid[0].pairs
             << ",\n  \"controls_sha1\":\"" << controls_hash << "\",\"pairs_sha1\":\"" << pairs_hash
             << "\",\n  \"levels\":[0.01,0.001,0.0001],\n  \"grid\":[";

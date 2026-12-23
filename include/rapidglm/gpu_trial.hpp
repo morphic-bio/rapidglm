@@ -94,6 +94,20 @@ struct BoundaryPlan {
     std::vector<std::uint32_t> million;
 };
 inline BoundaryPlan boundary;
+inline constexpr std::size_t calibration_draws = 199999;
+inline bool retaining_prefix(const ResampleOptions &o) {
+    return o.retain_null && boundary.stage == BoundaryPlan::confirm;
+}
+
+// Checkpoints partition [0, depth) even when a tile loses screened controls.
+inline void retain_scores(ResampleResult &result, const double *scores, std::size_t first,
+                          std::size_t length, std::size_t end) {
+    auto &prefix = result.null_statistics;
+    require(prefix.size() == first && first + length <= end && end <= calibration_draws,
+            "invalid confirmation prefix");
+    prefix.reserve(end);
+    prefix.insert(prefix.end(), scores, scores + length);
+}
 inline bool direct_enabled = false;
 inline const char *cpu_reason = nullptr;
 
@@ -117,6 +131,7 @@ inline ResampleResult host_adaptive(const BinaryScoreWorkspace &model, const Sam
                                     bool discovery) {
     detail::BinaryDrawBatch draw(model, sampler);
     const Stream stream{o.seed, o.test_id};
+    ResampleResult r;
     std::array<double, 256> scores;
     std::uint32_t left = 0, right = 0;
     std::size_t first = 0;
@@ -125,6 +140,8 @@ inline ResampleResult host_adaptive(const BinaryScoreWorkspace &model, const Sam
         while (first < end) {
             const auto n = std::min(end - first, scores.size());
             draw(stream, first, n, scores.data());
+            if (retaining_prefix(o) && end <= calibration_draws)
+                retain_scores(r, scores.data(), first, n, end);
             for (std::size_t i = 0; i < n; ++i) {
                 require(std::isfinite(scores[i]), "nonfinite null statistic");
                 left += scores[i] <= observed;
@@ -135,7 +152,6 @@ inline ResampleResult host_adaptive(const BinaryScoreWorkspace &model, const Sam
         const auto count = std::min(left, right);
         const auto p = std::min(1., 2 * ((count + 1.) / (end + 1.)));
         if (!continue_at(index, discovery, stage, count, p)) {
-            ResampleResult r;
             r.valid = true;
             r.statistic = observed;
             r.draws = end;

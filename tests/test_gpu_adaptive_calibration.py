@@ -1,0 +1,111 @@
+"""Run with python3 tests/test_gpu_adaptive_calibration.py path/to/CUDA/rapidglm."""
+import csv
+import json
+import math
+import os
+import unittest
+from unittest.mock import patch
+
+import test_gpu_adaptive
+
+
+class Calibration(unittest.TestCase):
+    setUp = test_gpu_adaptive.AdaptiveEmpirical.setUp
+    execute = test_gpu_adaptive.AdaptiveEmpirical.execute
+
+    def rule(self, **changes):
+        rule = dict(schema="rapidglm-pareto-v1", q=.99, scale_multiplier=1,
+                    shape_addition=.05, controls_sha1="0"*40, pairs_sha1="0"*40,
+                    assignment_kind="binary", tested=10, pareto_fallback="counted",
+                    learned_draws=199999)
+        rule.update(changes)
+        if rule["learned_draws"] is None:
+            del rule["learned_draws"]
+        return self.data.file("rule.json", json.dumps(rule))
+
+    def test_prefix_and_native(self):
+        rule = self.rule()
+        counted, ref = self.execute("plain", **self.plan)
+        self.assertTrue(counted)
+        pairs = self.data.pairs_file("promoted.tsv", [
+            (int(r["response"]), r["target"], "discovery") for r in counted])
+        short, _ = self.execute("prefix", pairs=pairs, seed=43, screen=0,
+                                budgets=[199999], gpu_direct=True, pareto_rule=rule)
+        for label, settings in (("device", {}), ("pinned", {"RAPIDGLM_GPU_CRT_PINNED": "1"}),
+                                ("host", {"RAPIDGLM_GPU_WORKSPACE_MB": "0"}),
+                                ("hidden", {"CUDA_VISIBLE_DEVICES": ""})):
+            with self.subTest(label=label), patch.dict(os.environ, settings):
+                rows, log = self.execute(label, **self.plan, pareto_rule=rule)
+                trial = log["gpu_trial"]
+                if label in ("device", "pinned"):
+                    self.assertEqual(trial["crt_draws"], ref["gpu_trial"]["crt_draws"])
+                else:
+                    self.assertEqual(trial["mode"], "cpu")
+                    self.assertEqual(trial["fallback"], "no_device" if label == "hidden"
+                                     else "insufficient_workspace")
+                self.assertEqual(log["family_size"], ref["family_size"])
+                self.assertEqual(log["pareto"]["learned_draws"], 199999)
+                for suffix in ("screen.bin", "million.tsv", "route.tsv", "failed.tsv", "rule.tsv"):
+                    self.assertEqual((self.data.root / ("plain." + suffix)).read_bytes(),
+                                     (self.data.root / (label + "." + suffix)).read_bytes())
+                for raw, prefix, row in zip(counted, short, rows, strict=True):
+                    for key in ("response", "target", "draws"):
+                        self.assertEqual(row[key], raw[key])
+                    self.assertEqual(row["p_native"], raw["p_value"])
+                    self.assertEqual(row["pareto_status"], prefix["pareto_status"])
+                    if row["pareto_status"].endswith("_fallback"):
+                        self.assertEqual(row["p_value"], row["p_native"])
+                    else:
+                        self.assertTrue(math.isclose(float(row["p_value"]),
+                                                     float(prefix["p_value"]), rel_tol=1e-5))
+
+    def test_holdout(self):
+        fixture = self.data.screen()
+        cfg = dict(fixture["config"], alpha=.1, threads=2, gpu_direct=True)
+        for key in ("budgets", "screen"):
+            cfg.pop(key)
+        self.cfg = cfg
+        folds = self.data.file("folds.tsv", "target\tfold\nT0\t1\nT1\t2\nT2\t1\nT3\t2\n")
+        panel = self.data.pairs_file("panel.tsv", [p for p in fixture["pairs"] if p[1] != "NT"])
+        train, _ = self.execute("train", pairs=panel, pareto_controls=folds, seed=43,
+                                budgets=[499, 199999], screen=.02, effect_fits="none")
+        rule = self.data.root / "train.pareto.json"
+        self.assertEqual(json.loads(rule.read_text())["learned_draws"], 199999)
+        settings = dict(self.plan, pareto_rule=str(rule), pareto_holdout=panel, pareto_folds=folds,
+                        pairs=self.data.pairs_file("other.tsv", [(2, "NT", "discovery")]),
+                        effect_fits="significant")
+        expected = {(r["response"], r["target"]): r["p_value"] for r in train if r["status"] == "ok"}
+        for name, env in (("gpu", {}), ("cpu", {"RAPIDGLM_GPU_WORKSPACE_MB": "0"})):
+            with patch.dict(os.environ, env):
+                self.execute(name, **settings)
+            with (self.data.root / (name + ".held.tsv")).open() as f:
+                held = list(csv.DictReader(f, delimiter="\t"))
+            self.assertEqual({(r["response"], r["target"]): r["p_native"] for r in held}, expected)
+            self.assertEqual(len(held), 19)
+            self.assertEqual(sum(r["pareto_status"].endswith("_fallback") for r in held), 4)
+            for row in held:
+                if row["pareto_status"].endswith("_fallback"):
+                    self.assertEqual(row["confirmation_draws"], "999999")
+                    self.assertEqual(row["adaptive_p"], row["confirmation_p"])
+                    self.assertEqual(float(row["adaptive_p"]), 2e-6)
+                    self.assertEqual(float(row["p_native"]), 1e-5)
+                else:
+                    self.assertEqual(row["confirmation_draws"], row["draws"])
+                    self.assertEqual(row["adaptive_p"], row["p_value"])
+        for change in (dict(pareto_folds=panel), dict(pareto_holdout=folds), dict(pairs=panel)):
+            proc, _, _ = self.data.sceptre_run("bad", cfg, **(settings | change))
+            self.assertNotEqual(proc.returncode, 0)
+
+    def test_incompatible(self):
+        for changes in (dict(learned_draws=19999), dict(learned_draws=None),
+                        dict(learned_draws=-1), dict(learned_draws="199999.5"),
+                        dict(pareto_fallback="native"), dict(assignment_kind="fractional")):
+            with self.subTest(changes=changes):
+                proc, _, _ = self.data.sceptre_run("bad", self.cfg, **self.plan,
+                                                    pareto_rule=self.rule(**changes))
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertFalse((self.data.root / "bad.blocks").exists())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

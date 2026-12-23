@@ -16,6 +16,7 @@ struct ParetoRule {
     double q, scale_multiplier, shape_addition;
     ParetoFallback fallback = default_binary_fallback;
     bool fractional_assignments = false;
+    std::size_t learned_draws = 0; // Zero for unknown or mixed depths.
 };
 
 enum class ParetoStatus { native, tail, central, fit_failed, endpoint, invalid_probability };
@@ -191,13 +192,17 @@ inline bool is_fallback(ParetoStatus status) {
     return status == ParetoStatus::fit_failed || status == ParetoStatus::endpoint ||
            status == ParetoStatus::invalid_probability;
 }
-inline Vector scores(const ResampleResult &r) {
-    require(r.null_statistics.size() == r.draws && r.draws > 0, "missing Pareto null scores");
+inline Vector scores(const ResampleResult &r, std::size_t depth) {
+    require(depth && depth <= r.draws && r.null_statistics.size() == depth,
+            "missing Pareto null scores");
     auto a = r.null_statistics;
     if (!std::all_of(a.begin(), a.end(), [](double x) { return std::isfinite(x); }))
         return {};
     std::sort(a.begin(), a.end());
     return a;
+}
+inline Vector scores(const ResampleResult &r) {
+    return scores(r, r.draws);
 }
 inline Model model(const Vector &a, double observed, double q) {
     require(q > .5 && q < 1, "invalid Pareto tail quantile");
@@ -300,6 +305,7 @@ class ParetoCalibration {
     std::map<std::size_t, Fold> folds_;
     std::mutex mutex_;
     std::optional<bool> counted_, fractional_;
+    std::optional<std::size_t> learned_draws_;
 
   public:
     explicit ParetoCalibration(std::map<std::string, std::size_t> targets)
@@ -345,6 +351,11 @@ class ParetoCalibration {
             estimates[i] = m.predict(other, rule);
         }
         std::lock_guard<std::mutex> lock(mutex_);
+        // Only observations used for tail fitting determine the learned depth.
+        if (!learned_draws_)
+            learned_draws_ = r.draws;
+        else if (*learned_draws_ != r.draws)
+            learned_draws_ = 0;
         auto &g = folds_.at(fold).selected;
         for (std::size_t i = 0; i < g.size(); ++i)
             g[i].add(estimates[i]);
@@ -375,6 +386,7 @@ class ParetoCalibration {
         auto winner = pareto::candidate(pareto::best(g));
         winner.fallback = counted_.value() ? ParetoFallback::counted : ParetoFallback::native;
         winner.fractional_assignments = fractional_.value();
+        winner.learned_draws = learned_draws_.value_or(0);
         return winner;
     }
 };

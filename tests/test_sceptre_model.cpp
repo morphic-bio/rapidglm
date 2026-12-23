@@ -285,4 +285,10 @@ BOOST_AUTO_TEST_CASE(pareto_control_selection_and_fallback) {
     BOOST_CHECK_EQUAL(omit[0].hits[0], 0U);
     BOOST_CHECK_EQUAL(pareto::best(omit), 0U);
     BOOST_CHECK_NO_THROW(pareto::validate(controls.rule()));
+    BOOST_CHECK_EQUAL(controls.rule().learned_draws, r.draws);
+    // A second fitted depth makes the rule ineligible for adaptive use.
+    r.p_value = .001;
+    r.null_statistics.assign(++r.draws, 0.);
+    controls.observe("b", r);
+    BOOST_CHECK_EQUAL(controls.rule().learned_draws, 0U);
 }

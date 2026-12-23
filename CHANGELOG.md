@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Apply a counted binary Pareto rule during adaptive confirmation in
+  the CUDA CLI and its CPU fallback. Fit the first 199,999 scores and
+  retain the full counted probability in `p_native`. New rules record
+  `learned_draws`. Use `pareto_holdout` and `pareto_folds` to check
+  held-out controls with matching fallback depths. See the
+  [adaptive guide](docs/GPU_ADAPTIVE.md#optional-calibrated-confirmation).
+
 - Calibrated binary tests with skew-normal staging now use the counted
   fallback by default. Set `pareto_fallback` to `native` at training to
   retain the old fallback. The two-sided count has a floor of 2/(B + 1).

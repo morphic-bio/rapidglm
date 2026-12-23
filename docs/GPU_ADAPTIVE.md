@@ -44,7 +44,7 @@ fits and BH over the tested family. Leave `RAPIDGLM_GPU_CRT` unset.
 Omit custom budgets and screening options. The recorded base budgets
 `[499, 199999]` apply to controls. Discovery depths appear in the plan
 and routing files. Tier 2, grid generation, family overrides, tiled runs,
-resume and fitted tails are incompatible. The device path supports at
+resume and skew-normal staging are incompatible. The device path supports at
 most seven design columns and one million cells.
 
 ## Which draws count
@@ -58,12 +58,61 @@ most seven design columns and one million cells.
    rejections. Freeze the candidate list and each candidate's budget.
 3. Start a new stream with `confirmation_seed`. Each candidate gets
    999,999 to 9,999,999 draws. Only this stream contributes to the
-   reported discovery p-values. Each two-sided p-value is twice the
+   reported discovery p-values. Each two-sided count uses twice the
    smaller inclusive tail count plus the add-one correction, i.e.
    `min(1, 2 * (smaller_count + 1) / (draws + 1))`. Apply BH with the
    full number passing pair QC. Unselected pairs contribute no
    rejections. Controls have separate families and a 499-draw screen
    at 0.02 followed by up to 199,999 total draws.
+
+## Optional calibrated confirmation
+
+Train a binary [control rule](CLI.md#optional-pareto-tails) in a separate
+ordinary run. Use the same cells, design, sampler, response identities and
+model as the screen. Use the confirmation seed for training. For example,
+with the seeds above, add these fields to the control configuration.
+
+```json
+{
+  "pairs": "controls.tsv",
+  "pareto_controls": "folds.tsv",
+  "pareto_fallback": "counted",
+  "gpu_direct": true,
+  "budgets": [499, 199999],
+  "screen": 0.02,
+  "seed": 456,
+  "effect_fits": "none",
+  "output": "training"
+}
+```
+
+Set `"pareto_rule": "training.pareto.json"` in the adaptive screen.
+Keep the adaptive seeds and omit the training budgets and screen.
+The rule must specify counted fallback, binary assignments and
+`learned_draws` of 199999. A missing or mixed depth is ineligible.
+
+The pilot, routing and confirmation depths stay the same. Each candidate
+uses its first 199,999 confirmation scores for the existing two-sided
+fit and the full count for `p_native`. A usable tail or central empirical
+estimate supplies `p_value`. A failed fit, exceeded endpoint or invalid
+probability uses `p_native`. BH and significant-only effects use the
+resulting `p_value`. The CUDA path downloads only the prefix scores.
+The CPU fallback retains the same prefix.
+
+For an independent check, also supply `"pareto_holdout": "controls.tsv"`
+and `"pareto_folds": "folds.tsv"`. Use the original training files.
+The CLI checks both hashes, keeps these targets separate from the adaptive
+pair list, and applies the rule trained without each held-out fold.
+Each failed control gets a full confirmation count, including failures
+that would have been screened out. When the two budgets differ, the
+independent pilot chooses between them with the discovery cut for depth.
+The CLI pools the held-out tests across folds for their own BH adjustment.
+
+`.held.tsv` gives the fold, the original `draws`, `p_native`, `pareto_status`,
+`p_value` and `fixed_q`, followed by `confirmation_draws`, `confirmation_p`,
+`adaptive_p` and `adaptive_q`. Compare the two adjusted columns to check
+for extra control rejections. Controls listed directly in the screen
+remain separate from this leave-one-fold-out check.
 
 ## Inspect a run
 
@@ -104,7 +153,7 @@ When the design exceeds the kernel limits or the estimated working set
 exceeds free memory, the CLI runs the same procedure on the CPU. It
 retains the seeds, pilot thresholds, confirmation depths and BH family.
 Check `gpu_trial.mode` for `cpu` and `gpu_trial.fallback` for
-`kernel_limits` or `insufficient_workspace`. The `gpu_direct` field
+`kernel_limits`, `insufficient_workspace` or `no_device`. The `gpu_direct` field
 records the request. For testing, `RAPIDGLM_GPU_WORKSPACE_MB` caps
 the free memory used in the estimate. Setting it to zero selects the
 CPU. The separate alias-cache limit controls table streaming. The
@@ -114,7 +163,7 @@ the check still stop the run.
 Counted p-values use the same inclusive tails on both devices. The GPU
 accumulates scores in parallel and revisits near ties in cell order.
 Small rounding differences in individual scores can propagate through
-an optional Pareto fit on fixed-budget runs.
+a Pareto fit on either fixed or adaptive runs.
 
 The [Gasperini benchmark](../benchmarks/gpu_newton/adaptive_projection/README.md)
 also provides study-specific GPU effect fits and restart support.

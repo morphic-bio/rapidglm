@@ -2194,8 +2194,13 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         if (o.pareto_rule) {
             r.native_p = result.p_value;
             if (pareto::selected(result)) {
+                auto depth = result.draws;
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+                if (gpu_trial::retaining_prefix(job.resampling))
+                    depth = gpu_trial::calibration_draws;
+#endif
                 const auto fit =
-                    pareto::model(pareto::scores(result), r.statistic, o.pareto_rule->q);
+                    pareto::model(pareto::scores(result, depth), r.statistic, o.pareto_rule->q);
                 const auto estimate = fit.predict(
                     pareto::fallback(result, o.resampling.side, o.counted_fallback()),
                     *o.pareto_rule);
@@ -2630,7 +2635,11 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                     requests.back().pair_index = task_id;
 #endif
                     gpu_jobs.push_back(std::move(job));
-                    const auto draws = std::max(r.budgets.back(), r.confirmation_draws());
+                    auto draws = std::max(r.budgets.back(), r.confirmation_draws());
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+                    if (gpu_trial::retaining_prefix(r))
+                        draws = gpu_trial::calibration_draws;
+#endif
                     // Count-only tiles need no per-pair score vector on the host.
                     const bool counts = gpu_trial::crt_tuning.counts && !r.retain_null &&
                                         !r.approximate &&

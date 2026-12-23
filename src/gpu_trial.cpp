@@ -845,7 +845,13 @@ bool count_empirical(Tile<N, P> &tile, const CrtJob *jobs, const DeviceLine *lin
     const auto &base = *jobs[0].options;
     for (std::size_t j = 0; j < size; ++j) {
         const auto &o = *jobs[j].options;
-        if (o.approximate || o.retain_null || o.prescreen || o.sequential_screen || o.early_stop ||
+        bool need_scores = o.retain_null;
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+        if (retaining_prefix(o))
+            need_scores = false;
+#endif
+        if (o.approximate || need_scores || o.retain_null != base.retain_null ||
+            o.prescreen || o.sequential_screen || o.early_stop ||
             o.screen != base.screen || o.budgets != base.budgets ||
             !std::isfinite(jobs[j].statistic))
             return false;
@@ -900,6 +906,20 @@ bool count_empirical(Tile<N, P> &tile, const CrtJob *jobs, const DeviceLine *lin
             const auto blocks = std::min(128, (length + 127) / 128);
             CHECK_GPU(
                 cuLaunchKernel(m.count_tails, blocks, k, 1, 128, 1, 1, 0, w.stream, args, nullptr));
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+            // Keep counting on device through the final budget. Only the prefix
+            // needs to cross to the host for the same fit as ordinary staging.
+            if (retaining_prefix(base) && end <= calibration_draws) {
+                thread_local Vector download;
+                if (!pinned)
+                    download.resize(k * length);
+                auto *host = pinned ? pinned : download.data();
+                w.sums.receive(host, k * length, w.stream);
+                result_bytes += k * length * sizeof(double);
+                for (std::size_t j = 0; j < k; ++j)
+                    retain_scores(results[ids[j]], host + j * length, first, length, end);
+            }
+#endif
             first += length;
         }
         w.counts.receive(buffer, 3 * k, w.stream);

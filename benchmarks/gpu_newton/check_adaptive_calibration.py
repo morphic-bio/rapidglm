@@ -7,6 +7,9 @@ output prefixes adaptive, million, short and fixed, the training rule
 rule.json and the fold replay table control-audit.tsv. The latter has one
 row per tested control with p_native, p_value, pareto_status, adaptive_p
 and confirmation_draws. Its adaptive_p uses extended counts for failures.
+Use --integrated PREFIX to compare an adaptive CLI run with this replay
+without writing into the reference directory. Include both held-out
+inputs in the run to compare the pooled control table as well.
 """
 import argparse
 import json
@@ -30,7 +33,59 @@ def adjust(values, m):
     return false_discovery_control(np.r_[values, np.ones(m - len(values))])[:len(values)]
 
 
-def check(folder, replay):
+def compare_integrated(folder, prefix, reference, controls, alpha, m):
+    def read(suffix):
+        return pd.read_table(str(prefix) + suffix, float_precision="round_trip")
+
+    def compare(actual, expected, exact, numeric):
+        for col in KEY + exact:
+            require(actual[col].equals(expected[col]), "changed " + col)
+        for col in numeric:
+            require(np.allclose(actual[col], expected[col], rtol=1e-5, atol=0),
+                    "outside GPU tolerance for " + col)
+        for col in ("adjusted_p", "fixed_q", "adaptive_q"):
+            if col in numeric:
+                require((actual[col] <= alpha).equals(expected[col] <= alpha),
+                        "changed BH decision for " + col)
+
+    run = json.loads(Path(str(prefix) + ".run.json").read_text())
+    old = json.loads((folder / "adaptive.run.json").read_text())
+    for key in ("seed", "confirmation_seed", "stream_keys", "family_size", "retained_cells"):
+        require(run[key] == old[key], "changed " + key)
+    for key in ("prior_m", "prior_r", "alpha"):
+        require(run["parameters"][key] == old["parameters"][key], "changed " + key)
+    for path, checksum in old["input_sha1"].items():
+        if path != old["config_path"]:
+            require(run["input_sha1"].get(path) == checksum, "changed input " + path)
+    dtype = [("draws", "u4"), ("rare", "u4"), ("statistic", "f8")]
+    previous = np.fromfile(folder / "adaptive.screen.bin", dtype=dtype)
+    current = np.fromfile(str(prefix) + ".screen.bin", dtype=dtype)
+    for col in ("draws", "rare"):
+        require(np.array_equal(previous[col], current[col]), "changed pilot " + col)
+    for suffix in ("million.tsv", "failed.tsv", "rule.tsv"):
+        require(Path(str(prefix) + "." + suffix).read_bytes() ==
+                (folder / ("adaptive." + suffix)).read_bytes(), "changed " + suffix)
+    routes = pd.read_table(folder / "adaptive.route.tsv", float_precision="round_trip")
+    compare(read(".route.tsv"), routes, ["index", "rare", "budget"], [])
+    actual = read(".tsv")
+    compare(actual, reference, ["draws", "pareto_status", "p_native"], ["p_value", "adjusted_p"])
+    fallback = actual.pareto_status.isin(FALLBACK)
+    require(actual.loc[fallback, "p_value"].equals(actual.loc[fallback, "p_native"]),
+            "uncounted candidate fallback")
+    require(np.allclose(adjust(actual.p_value, m), actual.adjusted_p, rtol=1e-5, atol=0),
+            "wrong discovery adjustment")
+    if "pareto_holdout" in run["parameters"]:
+        held = read(".held.tsv")
+        compare(held, controls, ["fold", "draws", "p_native", "pareto_status",
+                                 "confirmation_draws", "confirmation_p"],
+                ["p_value", "fixed_q", "adaptive_p", "adaptive_q"])
+        fallback = held.pareto_status.isin(FALLBACK)
+        require(held.loc[fallback, "adaptive_p"].equals(held.loc[fallback, "confirmation_p"]),
+                "uncounted control fallback")
+    print("Verified integrated", run["gpu_trial"]["mode"], "run", prefix)
+
+
+def check(folder, replay, integrated=None):
     def table(name):
         return pd.read_table(folder / (name + ".tsv"), float_precision="round_trip")
 
@@ -110,7 +165,8 @@ def check(folder, replay):
     nfixed = int(sum(adjust(controls.p_value, len(controls)) <= alpha))
     nnew = int(sum(adjust(controls.adaptive_p, len(controls)) <= alpha))
     gap = out.loc[~fail, "relative_gap"]
-    out.to_csv(folder / (replay + "-combined.tsv"), sep="\t", index=False)
+    if integrated is None:
+        out.to_csv(folder / (replay + "-combined.tsv"), sep="\t", index=False)
     summary = dict(replay=replay, tested=m, promoted=len(out), fallback=int(fail.sum()),
                    fixed=int(sum(fixed.adjusted_p <= alpha)), combined=int(sum(out.adjusted_p <= alpha)),
                    dropped=lost, different_fit_p=int(sum(gap != 0)), max_relative=float(gap.max()) if len(gap) else 0.0,
@@ -118,12 +174,19 @@ def check(folder, replay):
                    adaptive_controls=nnew)
     print(json.dumps(summary))
     require(lost == 0 and nnew <= nfixed, "missed discovery or additional control")
-    require((gap == 0).all(), "calibrated probabilities differ at full precision")
+    require((gap <= 1e-5).all(), "calibrated probabilities differ beyond GPU tolerance")
+    matched = adjust(f.p_value.where(~fail, a.p_value), m)
+    require(np.allclose(out.adjusted_p, matched, rtol=1e-5, atol=0)
+            and np.array_equal(out.adjusted_p <= alpha, matched <= alpha),
+            "response batching changes an adjusted result")
+    if integrated is not None:
+        compare_integrated(folder, integrated, out, controls, alpha, m)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--replay", default="short", choices=("short", "matching", "matching-off"))
+    parser.add_argument("--integrated", type=Path)
     args = parser.parse_args()
-    check(args.folder, args.replay)
+    check(args.folder, args.replay, args.integrated)

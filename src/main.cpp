@@ -18,7 +18,7 @@
 using namespace rapidglm;
 namespace io = rapidglm::cli;
 #ifdef RAPIDGLM_GPU_ADAPTIVE
-#include "gpu_adaptive.hpp"
+#include "adaptive_controls.hpp"
 #endif
 int main(int argc, char **argv) {
     try {
@@ -146,6 +146,10 @@ int main(int argc, char **argv) {
         require(!tier2 || gpu_crt, "gasperini_tier2 requires RAPIDGLM_GPU=crt");
         const bool train_pareto = config.count("pareto_controls");
         const bool apply_pareto = config.count("pareto_rule");
+        const bool holdout = config.count("pareto_holdout") || config.count("pareto_folds");
+        require(!holdout || (adaptive && apply_pareto && config.count("pareto_holdout") == 1 &&
+                             config.count("pareto_folds") == 1),
+                "pareto_holdout and pareto_folds require each other and an adaptive pareto_rule");
         std::optional<ParetoFallback> fallback;
         if (config.count("pareto_fallback")) {
             require(train_pareto || apply_pareto, "pareto_fallback needs pareto_controls or pareto_rule");
@@ -155,7 +159,7 @@ int main(int argc, char **argv) {
         std::optional<ParetoRule> frozen;
         if (train_pareto || apply_pareto) {
             require(command == "sceptre", "Pareto is a sceptre option");
-            require(!adaptive && !tier2,
+            require(!tier2 && !(adaptive && train_pareto),
                     "Pareto fitting requires the ordinary score-return workflow");
             require(config.count("pareto_controls") + config.count("pareto_rule") == 1,
                     "supply exactly one of pareto_controls and pareto_rule");
@@ -172,7 +176,7 @@ int main(int argc, char **argv) {
                                      : DivisionMode::inherit);
         std::map<std::string, std::string> hashes;
         hashes[argv[2]] = io::file_sha1(argv[2]);
-        for (const auto key : {"pareto_controls", "pareto_rule"})
+        for (const auto key : {"pareto_controls", "pareto_rule", "pareto_holdout", "pareto_folds"})
             if (config.count(key)) {
                 const auto path = config.get<std::string>(key);
                 hashes[path] = io::file_sha1(path);
@@ -854,8 +858,15 @@ int main(int argc, char **argv) {
                         "no family override, no checkpoint_dir and adaptive budgets");
                 std::size_t excluded = 0;
                 const auto call_start = std::chrono::steady_clock::now();
-                result =
-                    t3::run(config, prefix, design, counts, assignments, guides, qc, o, excluded);
+                std::optional<io::AdaptiveControls> controls;
+                if (holdout)
+                    controls.emplace(config, hashes, counts.cols);
+                t3::Depths depths{};
+                result = t3::run(config, prefix, design, counts, assignments, guides, qc, o,
+                                 excluded, &depths, controls ? &controls->targets : nullptr);
+                if (controls)
+                    controls->check(prefix, design, counts, assignments, guides, qc, o, depths,
+                                    config.get<std::uint64_t>("confirmation_seed"));
                 sceptre_call_seconds =
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - call_start)
                         .count();
@@ -1078,6 +1089,7 @@ int main(int argc, char **argv) {
             io::rule_fields(record, rule);
             record << ",\"assignment_kind\":\"" << io::assignment_kind(rule) << "\"";
             record << ",\"pareto_fallback\":\"" << io::fallback_name(rule) << "\"";
+            record << ",\"learned_draws\":" << rule.learned_draws;
             record << "}";
         }
 #ifdef RAPIDGLM_LAPACK_SOLVES

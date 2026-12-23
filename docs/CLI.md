@@ -547,11 +547,14 @@ and reuse them for a screen. Each tested pair still has its own fitted tails.
 Use a two-sided CRT with complement controls and union integration.
 Choose `approximation: "no_approximation"` for counted p-values or
 `approximation: "skew_normal"` with `fit_check: "strict"` for fitted tails.
-The CPU KS default does not qualify. The CUDA CLI returns the null scores
-to the host for fitting, so device tail counters stay at zero. With counted
-p-values, `gpu_direct` also works for common targets. The adaptive and
-Gasperini Tier 2 screens have their own stopping rules and cannot be combined
-with Pareto fitting. Leave all Pareto keys out for the ordinary workflow.
+The CPU KS default does not qualify. Ordinary training and application
+return null scores to the host for fitting. With counted p-values,
+`gpu_direct` also works for common targets. Gasperini Tier 2 excludes
+Pareto fitting. [Adaptive confirmation](GPU_ADAPTIVE.md#optional-calibrated-confirmation)
+accepts a frozen binary counted rule learned at 199,999 draws and optionally
+checks its folds with `pareto_holdout` and `pareto_folds`. It keeps counting
+on the device after returning the first 199,999 scores for fitting.
+Leave all Pareto keys out for the ordinary workflow.
 
 Fractional assignments (above) can be used in both steps, with
 any `presence_strata`, on CPU or CUDA. Fit the rule with the same kind of values
@@ -590,6 +593,10 @@ In a working high-MOI configuration, set these fields for `controls.json`.
 
 Run `rapidglm sceptre controls.json` once without tiling or a target grid.
 The results table retains the native p-values. The additional
+The rule and run record report `learned_draws`, the common number of
+null scores used for fitting. Zero means mixed or unknown depth. Older
+rules without this field still work for ordinary application.
+
 `controls.pareto.json` contains the selected settings, input hashes, counts
 and losses for the grid, and a leave-one-fold-out report. Fitting requires
 at least two folds with tested pairs after QC and at least one usable tail

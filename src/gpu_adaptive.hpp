@@ -23,7 +23,8 @@ inline void plan_device(const Matrix &design, SceptreOptions &o) {
         const auto limit = cache_limit_bytes(key, std::getenv(key));
         std::size_t free = 0, total = 0;
         const auto rc = cudaMemGetInfo(&free, &total);
-        require(rc == cudaSuccess || rc == cudaErrorMemoryAllocation,
+        const bool unavailable = rc == cudaErrorNoDevice || rc == cudaErrorInsufficientDriver;
+        require(rc == cudaSuccess || rc == cudaErrorMemoryAllocation || unavailable,
                 "cannot query free CUDA memory");
         const auto table = Table::counts + Table::slots(design.rows);
         const auto worker = sizeof(double) * (crt_tuning.scores + table + (design.cols + 2) * design.rows + 64);
@@ -32,7 +33,7 @@ inline void plan_device(const Matrix &design, SceptreOptions &o) {
         const auto usable = std::min(free, limit);
         if (rc != cudaSuccess || usable <= reserve ||
             (usable - reserve) / 3 / worker < static_cast<std::size_t>(o.threads))
-            cpu_reason = "insufficient_workspace";
+            cpu_reason = unavailable ? "no_device" : "insufficient_workspace";
     }
     if (!cpu_reason)
         return;
@@ -72,11 +73,15 @@ std::size_t threshold(std::size_t n, double p, double risk) {
     }
     return lo;
 }
+struct Depths {
+    std::size_t pilot, easy, hard, easy_limit;
+};
 template <class Config>
 SceptreResult run(const Config &config, const std::string &prefix, const Matrix &design,
                   const CountMatrix &counts, const SparseCSC &assignments,
                   const std::vector<Guide> &guides, const CellQC &qc, SceptreOptions o,
-                  std::size_t &excluded) {
+                  std::size_t &excluded, Depths *depths = nullptr,
+                  const std::map<std::string, std::size_t> *held_targets = nullptr) {
     using clock = std::chrono::steady_clock;
     auto start = clock::now();
     auto elapsed = [&]() { return std::chrono::duration<double>(clock::now() - start).count(); };
@@ -88,6 +93,12 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
                 (gpu_trial::cpu_reason || gpu_trial::crt_mode == gpu_trial::CrtMode::fused) &&
                 gpu_trial::crt_tuning.counts,
             "adaptive_empirical unsupported configuration");
+    require(!o.fractional_assignments && !o.pareto_controls,
+            "adaptive_empirical requires binary assignments and a separate training run");
+    if (o.pareto_rule)
+        require(o.counted_fallback() &&
+                    o.pareto_rule->learned_draws == gpu_trial::calibration_draws,
+                "adaptive_empirical requires a counted binary rule with learned_draws 199999");
     const auto planning_n = config.template get<std::size_t>("prior_m");
     const auto planning_r = config.template get<std::size_t>("prior_r");
     const auto confirm_seed = config.template get<std::uint64_t>("confirmation_seed");
@@ -140,6 +151,8 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
                 "invalid adaptive response or target");
         auto name = line.substr(a + 1, b - a - 1);
         auto kind = line.substr(b + 1);
+        require(!held_targets || !held_targets->count(name),
+                "held-out control targets must be separate from adaptive pairs");
         if (kind != "discovery") {
             require(kind == "negative" || kind == "positive", "bad control");
             controls.push_back(
@@ -212,6 +225,9 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
     std::vector<Info> meta(rows.size());
     std::vector<std::uint32_t> live;
     auto initial = o;
+    // Selection and routing always use the original empirical pilot.
+    initial.pareto_rule.reset();
+    initial.pareto_fallback.reset();
     initial.resampling.screen = 0;
     initial.resampling.budgets = {budget};
     initial.resampling.confirm = 0;
@@ -327,6 +343,8 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
     const auto hard = odd(40 / t, 999999, 9999999);
     const auto final_cut = threshold(budget, 1.5 * t / 2, 0.005 / plan.checkpoints.size());
     const auto light_max = std::max(0L, long(std::floor(t * (budget + 1) / 8.)) - 1);
+    if (depths)
+        *depths = {budget, easy, hard, std::size_t(light_max)};
     std::vector<Pair> selected;
     std::size_t strong = 0;
     std::ofstream routing(prefix + ".route.tsv");
@@ -376,7 +394,9 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
             "adaptive_empirical unexpected confirmation QC");
     for (std::size_t i = 0; i < candidates; ++i) {
         auto &v = result.tests[i];
-        require(v.draws == plan.budgets[i] && !v.approximation && std::isfinite(v.p_value) &&
+        const bool fitted = o.pareto_rule && v.pareto_status == ParetoStatus::tail;
+        require(v.draws == plan.budgets[i] && v.approximation == fitted &&
+                    std::isfinite(v.p_value) && (!o.pareto_rule || std::isfinite(v.native_p)) &&
                     (v.status == "ok" || v.status == "ok_effect_boundary" ||
                      v.status == "ok_effect_fit_failed"),
                 "wrong confirmation depth");
@@ -396,6 +416,7 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
     result.samplers_cached += cached;
     std::cerr << "FINISH rejections " << result.discovery_rejections << " elapsed " << elapsed()
               << std::endl;
+    plan = {};
     return result;
 }
 } // namespace t3

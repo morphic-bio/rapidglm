@@ -843,7 +843,13 @@ The [high-MOI option](docs/CLI.md#optional-pareto-tails) uses generalized
 Pareto extrapolation of resampling tails, a technique described by
 [Knijnenburg et al. (2009)](https://doi.org/10.1093/bioinformatics/btp211).
 The selection rule and control grid below describe the RapidGLM implementation.
-This option is off by default. It makes no additional draws.
+This option is off by default. Ordinary calibration makes no additional
+draws. In [adaptive confirmation](docs/GPU_ADAPTIVE.md#optional-calibrated-confirmation),
+each candidate uses its first 199,999 confirmation draws to fit the tails
+and its entire confirmation stream for the counted fallback. The independent
+pilot still determines eligibility and depth. The optional held-out check
+extends every failed control to a discovery depth and pools the folds for
+a separate BH adjustment.
 
 Retain the ordinary p-value if the pair stopped with a sequential p-value.
 Otherwise consider a tested pair if its native p-value is below 0.01 or
