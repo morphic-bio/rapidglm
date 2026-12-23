@@ -113,6 +113,12 @@ that would have been screened out. When the two budgets differ, the
 independent pilot chooses between them with the discovery cut for depth.
 The CLI pools the held-out tests across folds for their own BH adjustment.
 
+The CLI closes and renames the discovery table to `.tsv` before recounting
+held-out controls. If that recount or its output fails, the table survives
+for inspection. The command exits with an error and writes no success
+record. Require a successful exit and a fresh `.run.json` before using
+the results. Retry with a fresh prefix and an empty block directory.
+
 Choose a generous planning estimate for `prior_r` before screening.
 If the pilot cutoff exceeds 1.5 times the planned threshold, the program
 warns and records `prior_exceeded: true`. Previously discarded pairs may

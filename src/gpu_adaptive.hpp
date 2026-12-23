@@ -78,6 +78,27 @@ struct Depths {
     std::size_t pilot, easy, hard, easy_limit;
     bool prior_exceeded = false;
 };
+// Cheap preflight for callers that fit controls before screening. Recheck at
+// screen entry and keep the directory creation check at the point of use.
+template <class Config>
+void validate_plan(const Config &config, const std::string &prefix, const SceptreOptions &o) {
+    const auto planning_n = config.template get<std::size_t>("prior_m");
+    const auto planning_r = config.template get<std::size_t>("prior_r");
+    const auto confirm_seed = config.template get<std::uint64_t>("confirmation_seed");
+    require(planning_n <= UINT32_MAX && planning_n >= planning_r && planning_r > 0 && o.alpha > 0 &&
+                o.alpha <= 0.5 && o.resampling.seed != confirm_seed,
+            "invalid plan");
+#ifndef RAPIDGLM_ADAPTIVE_BENCHMARK
+    auto cache = config.template get<std::string>("block_cache", "");
+    if (cache.empty())
+        cache = prefix + ".blocks";
+    require(!std::filesystem::exists(cache) ||
+                (std::filesystem::is_directory(cache) && std::filesystem::is_empty(cache)),
+            "adaptive_empirical requires an empty block_cache");
+#else
+    (void)prefix;
+#endif
+}
 template <class Config>
 SceptreResult run(const Config &config, const std::string &prefix, const Matrix &design,
                   const CountMatrix &counts, const SparseCSC &assignments,
@@ -101,12 +122,10 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
         require(o.counted_fallback() &&
                     o.pareto_rule->learned_draws == gpu_trial::calibration_draws,
                 "adaptive_empirical requires a counted binary rule with learned_draws 199999");
+    validate_plan(config, prefix, o);
     const auto planning_n = config.template get<std::size_t>("prior_m");
     const auto planning_r = config.template get<std::size_t>("prior_r");
     const auto confirm_seed = config.template get<std::uint64_t>("confirmation_seed");
-    require(planning_n <= UINT32_MAX && planning_n >= planning_r && planning_r > 0 && o.alpha > 0 &&
-                o.alpha <= 0.5 && o.resampling.seed != confirm_seed,
-            "invalid plan");
     const auto t0 = o.alpha * planning_r / planning_n;
     require(t0 > 0, "adaptive planning threshold underflow");
     const auto budget = odd(7 / t0, 199999, 4999999);

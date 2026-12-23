@@ -136,6 +136,26 @@ class Calibration(unittest.TestCase):
                 else:
                     self.assertEqual(row["confirmation_draws"], row["draws"])
                     self.assertEqual(row["adaptive_p"], row["p_value"])
+        # Fail the final rename after a successful discovery screen.
+        root = self.data.root
+        for name, env in (("gpu", {}), ("cpu", {"RAPIDGLM_GPU_WORKSPACE_MB": "0"})):
+            late = "late_" + name
+            (root / (late + ".held.tsv")).mkdir()
+            with patch.dict(os.environ, env):
+                proc, _, _ = self.data.sceptre_run(late, cfg, **settings)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn(late + ".held.tsv", proc.stderr)
+            self.assertEqual((root / (late + ".tsv")).read_bytes(),
+                             (root / (name + ".tsv")).read_bytes())
+            for suffix in (".tsv.tmp", ".run.json"):
+                self.assertFalse((root / (late + suffix)).exists())
+        # Invalid plans must fail before even opening a malformed fold table.
+        for change, message in [(dict(seed=43), "invalid plan"),
+                                (dict(block_cache=str(root / "gpu.blocks")), "empty block_cache")]:
+            bad = dict(settings, pareto_folds=panel, **change)
+            proc, _, _ = self.data.sceptre_run("preflight", cfg, **bad)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn(message, proc.stderr)
         for change in (dict(pareto_folds=panel), dict(pareto_holdout=folds), dict(pairs=panel)):
             proc, _, _ = self.data.sceptre_run("bad", cfg, **(settings | change))
             self.assertNotEqual(proc.returncode, 0)

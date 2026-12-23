@@ -288,6 +288,11 @@ int main(int argc, char **argv) {
             std::filesystem::create_directories(directory);
         std::ofstream out(prefix + ".tsv.tmp");
         require(static_cast<bool>(out), "cannot create result table");
+        auto publish_results = [&] {
+            out.close();
+            require(static_cast<bool>(out), "failed writing results");
+            std::filesystem::rename(prefix + ".tsv.tmp", prefix + ".tsv");
+        };
         std::size_t failures = 0, retained = responses.rows, calibration = 0, power = 0,
                     discoveries = 0, samplers_cached = 0, samplers_rebuilt = 0,
                     sampler_cache_mb = 0, null_fits = 0, null_refined = 0, null_cold_refits = 0;
@@ -860,6 +865,8 @@ int main(int argc, char **argv) {
             SceptreResult result;
             const auto checkpoint = config.get<std::string>("checkpoint_dir", "");
 #ifdef RAPIDGLM_GPU_ADAPTIVE
+            std::optional<io::AdaptiveControls> controls;
+            t3::Depths depths{};
             if (adaptive) {
                 for (const char *key : {"phase", "tile", "tile_targets", "tile_responses"})
                     io::require(!config.count(key),
@@ -871,21 +878,17 @@ int main(int argc, char **argv) {
                         "no family override, no checkpoint_dir and adaptive budgets");
                 std::size_t excluded = 0;
                 const auto call_start = std::chrono::steady_clock::now();
-                std::optional<io::AdaptiveControls> controls;
                 if (holdout) {
+                    t3::validate_plan(config, prefix, o);
                     controls.emplace(config, hashes, counts.cols);
                     controls->prepare(design, counts, assignments, guides, qc, o,
                                       config.get<std::uint64_t>("confirmation_seed"));
                     held_fitted = controls->fixed.size();
                     held_excluded = controls->excluded;
                 }
-                t3::Depths depths{};
                 result = t3::run(config, prefix, design, counts, assignments, guides, qc, o,
                                  excluded, &depths, controls ? &controls->targets : nullptr);
                 prior_exceeded = depths.prior_exceeded;
-                if (controls)
-                    controls->check(prefix, design, counts, assignments, guides, qc, o, depths,
-                                    config.get<std::uint64_t>("confirmation_seed"));
                 sceptre_call_seconds =
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - call_start)
                         .count();
@@ -1005,6 +1008,19 @@ int main(int argc, char **argv) {
                                       hashes.at(config.get<std::string>("pareto_controls")),
                                       hashes.at(config.get<std::string>("pairs")));
             io::pair_table(out, result.tests, apply_pareto);
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+            if (controls) {
+                // Recounting cannot change discovery rows. Publish them now,
+                // but only write a run record once all control checks succeed.
+                publish_results();
+                const auto recount_start = std::chrono::steady_clock::now();
+                controls->check(prefix, design, counts, assignments, guides, qc, o, depths,
+                                config.get<std::uint64_t>("confirmation_seed"));
+                sceptre_call_seconds +=
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - recount_start)
+                        .count();
+            }
+#endif
             retained = result.retained_cells;
             calibration = result.calibration_rejections;
             power = result.power_rejections;
@@ -1082,9 +1098,8 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        out.close();
-        require(static_cast<bool>(out), "failed writing results");
-        std::filesystem::rename(prefix + ".tsv.tmp", prefix + ".tsv");
+        if (out.is_open())
+            publish_results();
         double seconds =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         struct rusage usage{};
