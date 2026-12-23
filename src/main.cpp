@@ -265,6 +265,10 @@ int main(int argc, char **argv) {
                                                  config.get<std::string>("formula"));
         require(!gpu_crt || design.cols <= 7,
                 "CUDA CRT supports at most 7 design columns including the intercept");
+#ifdef RAPIDGLM_CUDA_TRIAL
+        if (gpu_crt)
+            gpu_trial::crt_tuning.seven_columns = design.cols == 7;
+#endif
         auto options = io::fit_options(config);
         const auto dispersion_mode = config.get<std::string>("dispersion", "ml");
         require((dispersion_mode != "shared" && dispersion_mode != "trend") ||

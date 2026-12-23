@@ -91,6 +91,7 @@ struct Module {
         if (crt_mode != CrtMode::original)
             options.push_back("-DRESIDENT_CRT");
         options.push_back(crt_tuning.targets == 64 ? "-DCRT_TARGETS=64" : "-DCRT_TARGETS=32");
+        options.push_back(crt_tuning.seven_columns ? "-DCRT_COLUMNS=7" : "-DCRT_COLUMNS=6");
         if (philox_hazard)
             options.push_back("-DPHILOX_CRT");
         if (crt_mode == CrtMode::packed)
@@ -201,15 +202,17 @@ struct Pair {
     std::uint32_t test;
     int side;
 };
-template <std::size_t N> struct Tile {
+template <std::size_t N, std::size_t P> struct Tile {
     Pair jobs[N];
-    double inverse[49], correction[7], scale;
+    double inverse[P * P], correction[P], scale;
 };
-static_assert(sizeof(Pair) == 56 && sizeof(Tile<32>) == 2248 && sizeof(Tile<64>) == 4040);
+static_assert(sizeof(Pair) == 56);
+static_assert(sizeof(Tile<32, 6>) == 2136 && sizeof(Tile<64, 6>) == 3928);
+static_assert(sizeof(Tile<32, 7>) == 2248 && sizeof(Tile<64, 7>) == 4040);
 // projected(Tile, records, n, p, first, count, scores, raw). The two pointer
 // offsets are 8-byte aligned. The last argument is one 32-bit integer.
 constexpr std::size_t projected_parameter_bytes =
-    sizeof(Tile<64>) + 2 * sizeof(double *) + 4 * sizeof(int) + sizeof(unsigned);
+    sizeof(Tile<64, 7>) + 2 * sizeof(double *) + 4 * sizeof(int) + sizeof(unsigned);
 static_assert(projected_parameter_bytes == 4076 && projected_parameter_bytes <= 4096,
               "projected exceeds the CUDA 12.0 kernel parameter limit");
 struct Worker {
@@ -297,9 +300,15 @@ void begin_screen() {
     cached_tables = cached_bytes = table_hits = streamed_tables = max_cache_budget = 0;
     resident_draws = empirical_pairs = screen_stops = result_bytes = 0;
     split_cache = false;
-    using Key = std::tuple<CrtMode, bool, std::size_t, bool>;
+    using Key = std::tuple<CrtMode, bool, std::size_t, bool, bool, bool, bool>;
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+    const bool direct = direct_enabled, warp = boundary.stage != BoundaryPlan::off;
+#else
+    const bool direct = false, warp = false;
+#endif
     static std::map<Key, std::unique_ptr<Module>> modules;
-    auto &entry = modules[{crt_mode, philox_hazard, crt_tuning.targets, crt_tuning.counts}];
+    auto &entry = modules[{crt_mode, philox_hazard, crt_tuning.targets, crt_tuning.counts,
+                           crt_tuning.seven_columns, direct, warp}];
     if (!entry)
         entry = std::make_unique<Module>();
     active_module = entry.get();
@@ -712,8 +721,8 @@ void simulate(const DrawKey *keys, int count, int n, int stride, double *sums) {
 // With no fitted tail, sequential rules or retained scores, intermediate
 // budgets after the screen cannot stop the test. Count the exact same stream
 // on the device and send just two counts and an error flag per active pair.
-template <std::size_t N, class Draw>
-bool count_empirical(Tile<N> &tile, const CrtJob *jobs, const DeviceLine *lines, std::size_t size,
+template <std::size_t N, std::size_t P, class Draw>
+bool count_empirical(Tile<N, P> &tile, const CrtJob *jobs, const DeviceLine *lines, std::size_t size,
                      ResampleResult *results, Draw draw, double *pinned) {
     const auto &base = *jobs[0].options;
     for (std::size_t j = 0; j < size; ++j) {
@@ -832,18 +841,18 @@ bool count_empirical(Tile<N> &tile, const CrtJob *jobs, const DeviceLine *lines,
 // Each tile covers one contiguous range of draw IDs for a single response.
 // The first stage can end with just an empirical tail. Only promoted pairs
 // then need their first scores on the host for the subsequent skew fit.
-template <std::size_t N>
+template <std::size_t N, std::size_t P>
 void projected_group(const BinaryScoreWorkspace &model, const CrtJob *jobs, const DeviceLine *lines,
                      std::size_t size, ResampleResult *results) {
     auto &w = worker();
     const auto &m = module();
-    require(size && size <= N && model.columns <= 7, "unsupported CUDA CRT tile");
-    Tile<N> tile{};
+    require(size && size <= N && model.columns <= P, "unsupported CUDA CRT tile");
+    Tile<N, P> tile{};
     int p = model.columns;
     for (int i = 0; i < p; ++i) {
         tile.correction[i] = model.correction[i];
         for (int j = 0; j < p; ++j)
-            tile.inverse[i * 7 + j] = model.inverse(i, j);
+            tile.inverse[i * P + j] = model.inverse(i, j);
     }
     tile.scale = model.scale;
     int raw = crt_mode == CrtMode::sums;
@@ -976,10 +985,16 @@ void projected_group(const BinaryScoreWorkspace &model, const CrtJob *jobs, cons
 // boundaries and destination for every draw even when a chunk straddles pairs.
 void run_group(const BinaryScoreWorkspace &w, const CrtJob *jobs, const DeviceLine *lines,
                std::size_t size, ResampleResult *results) {
+    require(w.columns <= (crt_tuning.seven_columns ? 7u : 6u), "CUDA CRT design width mismatch");
     if (crt_mode != CrtMode::original) {
+        if (crt_tuning.seven_columns) {
+            if (crt_tuning.targets == 64)
+                return projected_group<64, 7>(w, jobs, lines, size, results);
+            return projected_group<32, 7>(w, jobs, lines, size, results);
+        }
         if (crt_tuning.targets == 64)
-            return projected_group<64>(w, jobs, lines, size, results);
-        return projected_group<32>(w, jobs, lines, size, results);
+            return projected_group<64, 6>(w, jobs, lines, size, results);
+        return projected_group<32, 6>(w, jobs, lines, size, results);
     }
     worker().lines.send(lines, size, worker().stream);
     std::vector<std::unique_ptr<detail::NullStages>> stages;

@@ -48,6 +48,19 @@ class CudaBindings(unittest.TestCase):
                 self.assertEqual(grid.attrs["gpu_draws"], frame.attrs["gpu_draws"])
                 self.assertEqual(tally.passing.sum(), len(rows) - 1)
 
+    def test_alternating_projection_widths(self):
+        # Reuse the same shared library and sampler across both tile layouts.
+        n = len(self.inputs[0])
+        x = np.column_stack((np.ones(n), np.random.default_rng(17).normal(size=(n, 6))))
+        opts = dict(crt_draw="alias_philox", approximation="no_approximation", budgets=[999])
+        for width in (6, 7, 5, 7, 6):
+            with self.subTest(columns=width):
+                self.inputs[0] = x[:, :width].copy()
+                cpu = self.run_screen("cpu", **opts)
+                gpu = self.run_screen("cuda", **opts)
+                self.assertGreater(gpu.attrs["gpu_draws"], 0)
+                pd.testing.assert_frame_equal(cpu, gpu, rtol=1e-9, atol=1e-10)
+
     def test_repeated_calls_and_errors(self):
         with self.assertRaisesRegex(ValueError, "gasperini_tier2"):
             self.run_screen("cuda", gasperini_tier2=True, budgets=[99])

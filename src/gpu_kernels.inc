@@ -222,6 +222,11 @@ __device__ double gap(Words &rng) {
             return x;
     }
 }
+// All designs through six columns use the original eight sums.
+#ifndef CRT_COLUMNS
+#define CRT_COLUMNS 6
+#endif
+constexpr int crt_sums = CRT_COLUMNS + 2;
 struct DeviceLine {
     const double *end;
     const unsigned *guide;
@@ -241,7 +246,7 @@ extern "C" __global__ void generate(const DeviceLine *lines, int n, const double
     const auto *guide = line.guide;
     const double scale = line.scale, total = line.total;
     Gaps rng{key.lo, key.hi, 0, 0, false, mix, sbox};
-    double acc[9] = {};
+    double acc[crt_sums] = {};
     unsigned last = n;
     for (double t = gap<false>(rng); t < total; t += gap<false>(rng)) {
         unsigned i = guide[min(unsigned(n - 1), unsigned(t * scale))];
@@ -251,12 +256,12 @@ extern "C" __global__ void generate(const DeviceLine *lines, int n, const double
             continue;
         last = i;
 #pragma unroll
-        for (int k = 0; k < 9; ++k)
+        for (int k = 0; k < crt_sums; ++k)
             if (k < stride)
                 acc[k] += records[(u64)i * stride + k];
     }
 #pragma unroll
-    for (int k = 0; k < 9; ++k)
+    for (int k = 0; k < crt_sums; ++k)
         if (k < stride)
             sums[d * stride + k] = acc[k];
 }
@@ -285,7 +290,7 @@ struct Pair {
 };
 struct Tile {
     Pair jobs[CRT_TARGETS];
-    double inverse[49], correction[7], scale;
+    double inverse[CRT_COLUMNS * CRT_COLUMNS], correction[CRT_COLUMNS], scale;
 };
 
 struct Philox {
@@ -356,23 +361,23 @@ __device__ bool direct_pick(u64 v, double p) { return double(v >> 11) * 0x1.0p-5
 __device__ void direct_sum(const Pair &job, unsigned draw, const double *records,
                            int n, int p, double *acc, double *scratch) {
     const int t = threadIdx.x, lane = t & 31, warp = t / 32;
-    double a[9] = {};
+    double a[crt_sums] = {};
     for (int i = 2*t; i < n; i += 2*256) {
         const auto words = philox_block(job.seed, job.test, draw, i/2);
         for (int h = 0; h < 2 && i+h<n; ++h) {
             if (!direct_pick(h ? words.y : words.x,job.line.end[i+h])) continue;
             const double *v=records+(i+h)*(p+2);
 #pragma unroll
-            for(int j=0;j<9;j++) if(j<p+2) a[j]+=v[j];
+            for(int j=0;j<crt_sums;j++) if(j<p+2) a[j]+=v[j];
         }
     }
 #pragma unroll
-    for(int j=0;j<9;++j) {
+    for(int j=0;j<crt_sums;++j) {
         for(int h=16;h;h>>=1) a[j]+=__shfl_down_sync(0xffffffffu,a[j],h);
         if (!lane) scratch[8*j+warp] = a[j];
     }
     __syncthreads();
-    if (t < 9) {
+    if (t < crt_sums) {
         double v = 0;
         for (int j = 0; j < 8; ++j) v += scratch[8*t+j];
         acc[t] = v;
@@ -437,7 +442,10 @@ __device__ void fused_accumulate(const Pair &pair, unsigned draw, const double *
     // Four adjacent threads gather one record. The common six-column
     // design takes four adjacent double2 loads. No cell list leaves the block.
     const unsigned slice = t % 4;
-    double a = 0, b = 0, last = 0;
+    double a = 0, b = 0;
+#if CRT_COLUMNS == 7
+    double last = 0;
+#endif
 #pragma unroll 2
     for (unsigned j = t / 4; j < events; j += threads / 4) {
         const unsigned key = seen[work.location[j]];
@@ -455,8 +463,10 @@ __device__ void fused_accumulate(const Pair &pair, unsigned draw, const double *
                 a += row[2 * slice];
             if (2 * slice + 1 < stride)
                 b += row[2 * slice + 1];
+#if CRT_COLUMNS == 7
             if (p == 7 && slice == 0)
                 last += row[8];
+#endif
         }
     }
     __syncthreads();
@@ -473,6 +483,7 @@ __device__ void fused_accumulate(const Pair &pair, unsigned draw, const double *
     if (!lane)
         acc[warp] = sum;
     __syncthreads();
+#if CRT_COLUMNS == 7
     // Eight warps handled the first eight entries. Lane zero of each
     // four-thread gather accumulated the ninth. Reuse the same scratch.
     if (p == 7) {
@@ -488,6 +499,7 @@ __device__ void fused_accumulate(const Pair &pair, unsigned draw, const double *
         }
         __syncthreads();
     }
+#endif
 }
 
 // A different summation order can break inclusive ties for discrete responses.
@@ -524,14 +536,14 @@ __device__ void ordered_sum(unsigned *seen, const double *records, int p, double
 __device__ double projected_score(const Tile &tile, int p, const double *acc) {
     double correction = 0, projection = 0;
 #pragma unroll
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < CRT_COLUMNS; ++i) {
         if (i < p) {
             correction += acc[i+2] * tile.correction[i];
             double solved = 0;
 #pragma unroll
-            for (int j = 0; j < 7; ++j)
+            for (int j = 0; j < CRT_COLUMNS; ++j)
                 if (j < p)
-                    solved += tile.inverse[i*7+j] * acc[j+2];
+                    solved += tile.inverse[i*CRT_COLUMNS+j] * acc[j+2];
             projection += acc[i+2] * solved;
         }
     }
@@ -544,12 +556,12 @@ extern "C" __global__ void projected(Tile tile, const double *records, int n, in
                                       unsigned first, int count, double *scores, int raw) {
 #ifdef FUSED_CRT
     const unsigned d = blockIdx.x;
-    __shared__ double acc[9];
+    __shared__ double acc[crt_sums];
     __shared__ unsigned seen[4096];
 #ifdef DIRECT_CRT
     // The fused alias table has no scale. One marks a raw probability vector.
     const bool dense = tile.jobs[blockIdx.y].line.scale == 1.;
-    __shared__ double partial[9 * 8];
+    __shared__ double partial[crt_sums * 8];
     if (dense)
         direct_sum(tile.jobs[blockIdx.y], first + d, records, n, p, acc, partial);
     else
@@ -563,11 +575,11 @@ extern "C" __global__ void projected(Tile tile, const double *records, int n, in
     double solved = 0, projection = 0, correction = 0;
     if (lane < p) {
 #pragma unroll
-        for (int j = 0; j < 7; ++j)
-            if (j < p) solved += tile.inverse[lane*7+j] * acc[j+2];
+        for (int j = 0; j < CRT_COLUMNS; ++j)
+            if (j < p) solved += tile.inverse[lane*CRT_COLUMNS+j] * acc[j+2];
     }
 #pragma unroll
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < CRT_COLUMNS; ++i) {
         const double s = __shfl_sync(0xffffffffu, solved, i);
         if (i < p) {
             projection += acc[i+2] * s;
@@ -607,7 +619,7 @@ extern "C" __global__ void projected(Tile tile, const double *records, int n, in
     Gaps rng{key.x, key.y, 0, 0, false, tables, last_round};
     constexpr bool squeeze = false;
 #endif
-    double acc[9] = {};
+    double acc[crt_sums] = {};
     unsigned last = n;
 #ifdef PACKED_CRT
     // Generate the next position independently of the current cell loads.
@@ -638,7 +650,7 @@ extern "C" __global__ void projected(Tile tile, const double *records, int n, in
         } else {
             const double *cell = records + i * (p + 2);
 #pragma unroll
-            for (int j = 0; j < 9; ++j)
+            for (int j = 0; j < crt_sums; ++j)
                 if (j < p + 2)
                     acc[j] += cell[j];
         }
@@ -646,7 +658,7 @@ extern "C" __global__ void projected(Tile tile, const double *records, int n, in
 #endif
     if (raw) {
 #pragma unroll
-        for (int j = 0; j < 9; ++j)
+        for (int j = 0; j < crt_sums; ++j)
             if (j < p + 2)
                 scores[(blockIdx.y * count + d) * (p + 2) + j] = acc[j];
         return;

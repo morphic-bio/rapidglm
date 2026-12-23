@@ -14,6 +14,8 @@ using namespace rapidglm;
 inline void plan_device(const Matrix &design, SceptreOptions &o) {
     using namespace gpu_trial;
     using Table = rapidglm::detail::AliasTable;
+    // Suite callers plan the screen here before selecting a cached module.
+    crt_tuning.seven_columns = design.cols == 7;
     if (design.rows > Table::max_cells || design.cols > 7)
         cpu_reason = "kernel_limits";
     else {

@@ -22,6 +22,8 @@ struct CrtTuning {
     bool pinned = false, counts = true;
     CrtMemory memory = CrtMemory::automatic;
     bool gasperini_tier2 = false;
+    // NVRTC and the host projection tile must use the same leading dimension.
+    bool seven_columns = false;
 };
 extern CrtTuning crt_tuning;
 void configure_crt();

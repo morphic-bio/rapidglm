@@ -320,6 +320,7 @@ struct SceptreExecution : ApplicationExecution {
                     "gasperini_tier2 requires two-sided empirical alias_philox device counts, "
                     "screen 0.02 and budgets [499, 4999999]");
         crt_tuning.gasperini_tier2 = tier2;
+        crt_tuning.seven_columns = x.cols == 7;
         mode = Mode::crt;
         crt_mode = c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX ? CrtMode::fused : CrtMode::packed;
         philox_hazard = c.crt_draw != RAPIDGLM_CRT_HAZARD;

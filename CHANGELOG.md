@@ -9,8 +9,9 @@
   binary and native. Binary and fractional rules cannot be interchanged.
   Fractional tests always use counted fallback.
 - CUDA CRT and assignment fitting now allow seven design columns including
-  the intercept. Explicit CUDA CRT requests with more columns fail before
-  sampling.
+  the intercept. Designs with up to six columns retain the original
+  eight-sum kernels. The seven-column kernels compile separately.
+  Explicit CUDA CRT requests with more columns fail before sampling.
 
 - Add `fractional_assignments` to the high-MOI SCEPTRE workflow (C++ and CLI,
   off by default): the assignment matrix may hold values in (0, 1] supplied by
