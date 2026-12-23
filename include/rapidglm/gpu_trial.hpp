@@ -76,7 +76,7 @@ const Vector &screen(const Matrix &x, const std::vector<const FitResult *> &null
 void response(const double *cells, int n, int stride);
 const char *fractional_limit(std::size_t n, std::size_t columns, int threads);
 ResampleResult fractional_crt(const BinaryScoreWorkspace &, const Sampler &,
-                               const ResampleOptions &, double observed, bool upload_response);
+                              const ResampleOptions &, double observed, bool upload_response);
 struct CrtJob {
     std::shared_ptr<const detail::HazardLine> line;
     const ResampleOptions *options;

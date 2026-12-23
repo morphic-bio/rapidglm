@@ -152,7 +152,8 @@ int main(int argc, char **argv) {
                 "pareto_holdout and pareto_folds require each other and an adaptive pareto_rule");
         std::optional<ParetoFallback> fallback;
         if (config.count("pareto_fallback")) {
-            require(train_pareto || apply_pareto, "pareto_fallback needs pareto_controls or pareto_rule");
+            require(train_pareto || apply_pareto,
+                    "pareto_fallback needs pareto_controls or pareto_rule");
             fallback = io::parse_fallback(config);
         }
         std::unique_ptr<ParetoCalibration> training;
@@ -313,8 +314,10 @@ int main(int argc, char **argv) {
         const auto effect_fits = config.get<std::string>("effect_fits", "significant");
         const bool fractional =
             command == "sceptre" && config.get<bool>("fractional_assignments", false);
-        const auto crt_draw = config.get<std::string>(
-            "crt_draw", fractional && gpu_crt ? "direct" : tier2 || gpu_direct ? "alias_philox" : "hazard");
+        const auto crt_draw =
+            config.get<std::string>("crt_draw", fractional && gpu_crt ? "direct"
+                                                : tier2 || gpu_direct ? "alias_philox"
+                                                                      : "hazard");
         std::string approx;
         std::vector<std::size_t> resolved_budgets;
         bool reuse_draws = false;
@@ -335,20 +338,25 @@ int main(int argc, char **argv) {
         double presence_sum = 0, fractional_sum = 0;
         if (fractional) {
             require(!gpu_direct && !adaptive && !tier2,
-                    "fractional_assignments excludes gpu_direct, gasperini_tier2 and adaptive_empirical");
+                    "fractional_assignments excludes gpu_direct, gasperini_tier2 and "
+                    "adaptive_empirical");
 #ifdef RAPIDGLM_CUDA_TRIAL
             if (gpu_crt) {
-                require(crt_draw == "direct" && gpu_trial::crt_mode == gpu_trial::CrtMode::original,
-                        "fractional CUDA requires crt_draw direct and no RAPIDGLM_GPU_CRT override");
-                require(batch_scoring && !sequential_screen && !shared_screen && !early_stop_p &&
-                            !config.get<bool>("reuse_draws", false),
-                        "fractional CUDA requires independent batched draws without early stopping");
+                require(
+                    crt_draw == "direct" && gpu_trial::crt_mode == gpu_trial::CrtMode::original,
+                    "fractional CUDA requires crt_draw direct and no RAPIDGLM_GPU_CRT override");
+                require(
+                    batch_scoring && !sequential_screen && !shared_screen && !early_stop_p &&
+                        !config.get<bool>("reuse_draws", false),
+                    "fractional CUDA requires independent batched draws without early stopping");
 #ifdef RAPIDGLM_GPU_FITS
-                require(gpu_trial::fit_mode == gpu_trial::FitMode::cpu && !gpu_trial::binomial_assignments,
+                require(gpu_trial::fit_mode == gpu_trial::FitMode::cpu &&
+                            !gpu_trial::binomial_assignments,
                         "fractional CUDA requires host null and propensity fits");
 #endif
 #ifdef RAPIDGLM_GPU_ADAPTIVE
-                if (const auto reason = gpu_trial::fractional_limit(design.rows, design.cols, threads)) {
+                if (const auto reason =
+                        gpu_trial::fractional_limit(design.rows, design.cols, threads)) {
                     gpu_trial::cpu_reason = reason;
                     gpu_trial::mode = gpu_trial::Mode::cpu;
                     std::cerr << "Fractional CUDA draws using CPU (" << reason << ")\n";
@@ -359,8 +367,7 @@ int main(int argc, char **argv) {
         }
         io::require(!config.count("presence_strata") || fractional,
                     "presence_strata needs fractional_assignments");
-        const auto fractional_effect =
-            config.get<std::string>("fractional_effect", "log_linear");
+        const auto fractional_effect = config.get<std::string>("fractional_effect", "log_linear");
         io::require(!config.count("fractional_effect") || fractional,
                     "fractional_effect needs fractional_assignments");
         require(fractional_effect == "log_linear" || fractional_effect == "mixture",

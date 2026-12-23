@@ -510,8 +510,8 @@ struct SceptreOptions {
     bool counted_fallback() const {
         require(!pareto_rule || pareto_rule->fractional_assignments == fractional_assignments,
                 "assignment kind differs from the frozen rule. Refit on matching controls");
-        const auto policy = pareto_fallback.value_or(
-            pareto_rule ? pareto_rule->fallback : default_binary_fallback);
+        const auto policy =
+            pareto_fallback.value_or(pareto_rule ? pareto_rule->fallback : default_binary_fallback);
         require(policy == ParetoFallback::native || policy == ParetoFallback::counted,
                 "invalid pareto_fallback");
         require(!fractional_assignments || policy == ParetoFallback::counted,
@@ -958,8 +958,7 @@ inline SceptreSetup sceptre_setup(const Matrix &design, const Responses &respons
         require(o.fractional_effect == FractionalEffect::log_linear ||
                     o.model.family != Family::gaussian,
                 "the mixture effect needs a count family");
-        require(o.presence_strata >= 1 &&
-                    o.presence_strata <= detail::PresenceValues::max_strata,
+        require(o.presence_strata >= 1 && o.presence_strata <= detail::PresenceValues::max_strata,
                 "presence_strata must be from 1 to 256");
     }
     require(!o.pareto_fallback || o.pareto_rule || o.pareto_controls,
@@ -1165,9 +1164,8 @@ inline SceptreSetup sceptre_setup(const Matrix &design, const Responses &respons
 // expected information and takes mu0 and theta as known. No finite estimate
 // (the likelihood rises as exp(b) goes to 0 or without bound) leaves both
 // missing.
-inline void record_mixture_effect(PairResult &r, const Matrix &x, const Vector &y,
-                                  const Vector &g, const FitResult &null,
-                                  const FitOptions &options) {
+inline void record_mixture_effect(PairResult &r, const Matrix &x, const Vector &y, const Vector &g,
+                                  const FitResult &null, const FitOptions &options) {
     const Vector offset = options.offset.empty() ? Vector(x.rows, 0) : options.offset;
     // Both null models use the log link.
     const Vector mu0 = means(x, null.coefficients, offset, Family::poisson);
@@ -1216,8 +1214,8 @@ inline void record_mixture_effect(PairResult &r, const Matrix &x, const Vector &
 // The presence of an element in every cell, 1 - prod(1 - p) over its guides,
 // as v + p (1 - v): a single guide keeps its values bit for bit, 1 stays 1
 // and a positive p never gives 0.
-inline Vector element_presence(const SparseCSC &assignments,
-                               const std::vector<std::size_t> &guides, std::size_t cells) {
+inline Vector element_presence(const SparseCSC &assignments, const std::vector<std::size_t> &guides,
+                               std::size_t cells) {
     Vector v(cells, 0);
     for (auto j : guides)
         for (auto k = assignments.column_ptr[j]; k < assignments.column_ptr[j + 1]; ++k) {
@@ -1421,7 +1419,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                 "fractional CUDA requires independent batched direct draws without early stopping");
         require(design.cols >= 1 && design.cols <= 7, "fractional CUDA needs 1 to 7 columns");
 #ifdef RAPIDGLM_GPU_ADAPTIVE
-        require(!gpu_trial::direct_enabled && gpu_trial::boundary.stage == gpu_trial::BoundaryPlan::off,
+        require(!gpu_trial::direct_enabled &&
+                    gpu_trial::boundary.stage == gpu_trial::BoundaryPlan::off,
                 "fractional CUDA does not support adaptive or binary direct modes");
 #endif
         fractional_gpu = !gpu_trial::fractional_limit(design.rows, design.cols, o.threads);
@@ -1649,8 +1648,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     // arrays on demand using the CPU scoring formulas.
     std::vector<FitResult> cuda_nulls;
     const bool prefit = gpu_trial::mode == gpu_trial::Mode::crt && !o.fractional_assignments &&
-                        o.high_moi && o.crt &&
-                        !o.nt_controls && o.null_model == FitMethod::sceptre_null && !shard.nulls &&
+                        o.high_moi && o.crt && !o.nt_controls &&
+                        o.null_model == FitMethod::sceptre_null && !shard.nulls &&
                         cells.size() <= 1000000 && common_design.cols <= 7 &&
                         gpu_trial::fit_allowed(common_design, common_options);
     auto prepare_nulls = [&](int pack_threads) {
@@ -2201,9 +2200,9 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
 #endif
                 const auto fit =
                     pareto::model(pareto::scores(result, depth), r.statistic, o.pareto_rule->q);
-                const auto estimate = fit.predict(
-                    pareto::fallback(result, o.resampling.side, o.counted_fallback()),
-                    *o.pareto_rule);
+                const auto estimate =
+                    fit.predict(pareto::fallback(result, o.resampling.side, o.counted_fallback()),
+                                *o.pareto_rule);
                 r.p_value = estimate.p;
                 r.pareto_status = estimate.status;
                 if (estimate.status == ParetoStatus::tail)
@@ -2268,8 +2267,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         // For complement controls its X is shared across all target contexts.
         // Keep the native path for sharded fits and shared draw streams.
         if (!o.fractional_assignments && o.high_moi && !reuse_draws && !shard.tasks &&
-            !shard.propensities &&
-            gpu_trial::assignments_allowed(common_design, common_options)) {
+            !shard.propensities && gpu_trial::assignments_allowed(common_design, common_options)) {
             const auto p = common_design.cols;
             Vector xy(used.size() * p);
             parallel_for(used.size(), o.threads, [&](std::size_t q) {
@@ -2298,7 +2296,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             Vector *fresh = nullptr;
 #ifdef RAPIDGLM_CUDA_TRIAL
             Vector probabilities;
-            if (!o.fractional_assignments && gpu_trial::mode == gpu_trial::Mode::crt && !reuse_draws)
+            if (!o.fractional_assignments && gpu_trial::mode == gpu_trial::Mode::crt &&
+                !reuse_draws)
                 fresh = &probabilities;
 #endif
             const bool fitted = fit_propensity(
@@ -3036,8 +3035,7 @@ inline SceptrePairQC sceptre_pair_qc(const Matrix &design, const Responses &resp
                                                                         : nonzero - treated;
                 if (o.fractional_assignments) { // sum g and sum (1 - g)
                     enough_treated |= presence[u] >= o.min_nonzero;
-                    pass |= presence[u] >= o.min_nonzero &&
-                            nonzero - presence[u] >= o.min_nonzero;
+                    pass |= presence[u] >= o.min_nonzero && nonzero - presence[u] >= o.min_nonzero;
                 } else {
                     enough_treated |= treated >= o.min_nonzero;
                     pass |= treated >= o.min_nonzero && control >= o.min_nonzero;

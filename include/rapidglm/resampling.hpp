@@ -1235,8 +1235,8 @@ struct BinaryScoreWorkspace {
     // exposure of each selected cell of draw d.
     template <class Selection, class Values>
     void statistics_of(std::size_t count, Selection selection, double *out,
-                       BinaryScoreScratch &scratch, Vector &sums,
-                       std::vector<std::size_t> &cursor, Values values) const {
+                       BinaryScoreScratch &scratch, Vector &sums, std::vector<std::size_t> &cursor,
+                       Values values) const {
         constexpr std::size_t block = 2048;
         const std::size_t n = observations(), width = columns + 2;
         sums.assign(count * width, 0);
@@ -1979,8 +1979,8 @@ inline void draw_statistics(const BinaryScoreWorkspace &workspace, const Sampler
             sampler.presence->values(own, first + d, s.data(), s.size(), scratch.values[d].data());
         }
     }
-    workspace.statistics(scratch.selected, count, null, scratch.score, scratch.sums,
-                         scratch.cursor, sampler.presence ? &scratch.values : nullptr);
+    workspace.statistics(scratch.selected, count, null, scratch.score, scratch.sums, scratch.cursor,
+                         sampler.presence ? &scratch.values : nullptr);
 }
 // Generates and scores batches of CRT or permutation draws for one test: the
 // sampler walks its arrays once per batch, and every draw's statistic is

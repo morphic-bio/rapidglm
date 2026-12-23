@@ -27,7 +27,8 @@ inline void plan_device(const Matrix &design, SceptreOptions &o) {
         require(rc == cudaSuccess || rc == cudaErrorMemoryAllocation || unavailable,
                 "cannot query free CUDA memory");
         const auto table = Table::counts + Table::slots(design.rows);
-        const auto worker = sizeof(double) * (crt_tuning.scores + table + (design.cols + 2) * design.rows + 64);
+        const auto worker =
+            sizeof(double) * (crt_tuning.scores + table + (design.cols + 2) * design.rows + 64);
         // Leave headroom for the module, kernels and batched fitting.
         const auto reserve = std::size_t(256) << 20;
         const auto usable = std::min(free, limit);

@@ -150,8 +150,8 @@ inline void score_draws(const BinaryScoreWorkspace &w, const ScoreDraw *draws, s
     bool done = false;
 #ifdef RAPIDGLM_PHILOX_AVX2
     // The vector kernel adds whole records; weighted draws take the generic one.
-    const bool weighted = std::any_of(draws, draws + count,
-                                      [](const ScoreDraw &d) { return d.values != nullptr; });
+    const bool weighted =
+        std::any_of(draws, draws + count, [](const ScoreDraw &d) { return d.values != nullptr; });
     if (vectorized && !weighted && width == 8 && philox_avx2_available()) {
         blocked_sums_avx2_8(w.cells.data(), n, draws, count, scratch.sums.data(),
                             scratch.cursor.data(), block);

@@ -52,8 +52,7 @@ BOOST_AUTO_TEST_CASE(fractional_draws_keep_the_cells_and_equal_indicators_at_one
     detail::draw_statistics(w.binary, plain, 5, 9, nullptr, 0, count, reference.data(), scratch);
     for (std::size_t strata : {1u, 10u}) {
         const auto unit = f.sampler(ones, strata), soft = f.sampler(f.values, strata);
-        const CachedDraws stored_unit(unit, 5, 9, 0, count, f.n),
-            stored(soft, 5, 9, 0, count, f.n);
+        const CachedDraws stored_unit(unit, 5, 9, 0, count, f.n), stored(soft, 5, 9, 0, count, f.n);
         BOOST_TEST((stored.cells == cells.cells && stored_unit.cells == cells.cells));
         BOOST_TEST(stored.values.size() == stored.cells.size());
         Vector a(count), b(count), c(count), d(count), split(count), scored(count);
@@ -90,9 +89,8 @@ BOOST_AUTO_TEST_CASE(fractional_draws_keep_the_cells_and_equal_indicators_at_one
     Vector g(f.n, 0);
     for (std::size_t k = 0; k < f.positions.size(); ++k)
         g[f.positions[k]] = f.values[k];
-    BOOST_CHECK_CLOSE(
-        w.score.statistic(g),
-        detail::observed_statistic_of(w.binary, f.positions, f.values.data()), 1e-8);
+    BOOST_CHECK_CLOSE(w.score.statistic(g),
+                      detail::observed_statistic_of(w.binary, f.positions, f.values.data()), 1e-8);
 }
 
 BOOST_AUTO_TEST_CASE(presence_values_come_from_their_stratum) {

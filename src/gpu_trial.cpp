@@ -75,6 +75,7 @@ std::atomic<std::uint64_t> empirical_pairs{0}, screen_stops{0}, result_bytes{0};
 
 constexpr const char *source =
 #include "gpu_kernels.inc"
+// The fractional kernels use types and helpers from the preceding source.
 #include "gpu_fractional.inc"
     ;
 
@@ -408,13 +409,13 @@ void write_record(std::ostream &out) {
         out << ", \"target_limit\": " << crt_tuning.targets
             << ", \"score_limit\": " << crt_tuning.scores
             << ", \"pinned_results\": " << (crt_tuning.pinned ? "true" : "false");
-        const char *name = fractional_pairs.load()        ? "fractional"
-                           : crt_mode == CrtMode::original  ? "original"
-                           : crt_mode == CrtMode::sums    ? "sums"
-                           : crt_mode == CrtMode::project ? "project"
-                           : crt_mode == CrtMode::packed  ? "packed"
-                           : crt_mode == CrtMode::fused   ? "fused"
-                                                          : "resident";
+        const char *name = fractional_pairs.load()         ? "fractional"
+                           : crt_mode == CrtMode::original ? "original"
+                           : crt_mode == CrtMode::sums     ? "sums"
+                           : crt_mode == CrtMode::project  ? "project"
+                           : crt_mode == CrtMode::packed   ? "packed"
+                           : crt_mode == CrtMode::fused    ? "fused"
+                                                           : "resident";
         out << ", \"crt_mode\": \"" << name << "\", \"result_bytes\": " << result_bytes.load()
             << ", \"empirical_pairs\": " << empirical_pairs.load()
             << ", \"screen_stops\": " << screen_stops.load();
@@ -442,8 +443,8 @@ const char *fractional_limit(std::size_t n, std::size_t columns, int threads) {
         return "insufficient_workspace";
     CHECK_GPU(capacity);
     // Records, probabilities, presence pool, strata, bins, projection and scores.
-    const auto bytes = sizeof(double) * (crt_tuning.scores + n * (columns + 4) + 56) +
-                       n + sizeof(ValueBin) * detail::PresenceValues::max_strata;
+    const auto bytes = sizeof(double) * (crt_tuning.scores + n * (columns + 4) + 56) + n +
+                       sizeof(ValueBin) * detail::PresenceValues::max_strata;
     const auto usable = std::min(free, limit);
     constexpr auto reserve = std::size_t(256) << 20;
     return usable <= reserve || (usable - reserve) / 3 / bytes < std::size_t(threads)
@@ -452,7 +453,7 @@ const char *fractional_limit(std::size_t n, std::size_t columns, int threads) {
 }
 
 ResampleResult fractional_crt(const BinaryScoreWorkspace &model, const Sampler &sampler,
-                               const ResampleOptions &options, double observed, bool upload) {
+                              const ResampleOptions &options, double observed, bool upload) {
     auto &w = worker();
     // This module always supports 1..7 columns. Both streams are explicit.
     static const Module kernels(true);
@@ -487,8 +488,16 @@ ResampleResult fractional_crt(const BinaryScoreWorkspace &model, const Sampler &
         const ValueBin *bins;
         unsigned n, p;
         double scale;
-    } data{w.end.data, w.pool.data, w.cells.data, w.inverse.data, w.correction.data,
-           v.stratum.empty() ? nullptr : w.chosen.data, w.bins.data, n, p, model.scale};
+    } data{w.end.data,
+           w.pool.data,
+           w.cells.data,
+           w.inverse.data,
+           w.correction.data,
+           v.stratum.empty() ? nullptr : w.chosen.data,
+           w.bins.data,
+           n,
+           p,
+           model.scale};
     static_assert(sizeof(data) == 72);
     detail::NullStages stages(options, observed);
     do {
@@ -840,8 +849,8 @@ void simulate(const DrawKey *keys, int count, int n, int stride, double *sums) {
 // budgets after the screen cannot stop the test. Count the exact same stream
 // on the device and send just two counts and an error flag per active pair.
 template <std::size_t N, std::size_t P, class Draw>
-bool count_empirical(Tile<N, P> &tile, const CrtJob *jobs, const DeviceLine *lines, std::size_t size,
-                     ResampleResult *results, Draw draw, double *pinned) {
+bool count_empirical(Tile<N, P> &tile, const CrtJob *jobs, const DeviceLine *lines,
+                     std::size_t size, ResampleResult *results, Draw draw, double *pinned) {
     const auto &base = *jobs[0].options;
     for (std::size_t j = 0; j < size; ++j) {
         const auto &o = *jobs[j].options;
@@ -850,10 +859,9 @@ bool count_empirical(Tile<N, P> &tile, const CrtJob *jobs, const DeviceLine *lin
         if (retaining_prefix(o))
             need_scores = false;
 #endif
-        if (o.approximate || need_scores || o.retain_null != base.retain_null ||
-            o.prescreen || o.sequential_screen || o.early_stop ||
-            o.screen != base.screen || o.budgets != base.budgets ||
-            !std::isfinite(jobs[j].statistic))
+        if (o.approximate || need_scores || o.retain_null != base.retain_null || o.prescreen ||
+            o.sequential_screen || o.early_stop || o.screen != base.screen ||
+            o.budgets != base.budgets || !std::isfinite(jobs[j].statistic))
             return false;
     }
     auto &w = worker();
