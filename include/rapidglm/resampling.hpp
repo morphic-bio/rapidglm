@@ -576,6 +576,8 @@ class Sampler {
 #ifdef RAPIDGLM_CUDA_TRIAL
     // Present only for sparse hazard draws in the CUDA CLI.
     std::shared_ptr<const detail::HazardLine> hazard;
+    // Fractional CUDA draws use fitted inclusion probabilities directly.
+    Vector probabilities;
 #endif
     // Set for a fractional exposure: gives the values of each draw's cells.
     std::shared_ptr<const detail::PresenceValues> presence;

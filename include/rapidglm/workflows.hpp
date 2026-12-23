@@ -1413,8 +1413,19 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     require(!o.pareto_controls || (!shard.tasks && !shard.results),
             "fit a Pareto rule on a complete, unsharded control panel");
 #ifdef RAPIDGLM_CUDA_TRIAL
-    require(!o.fractional_assignments || gpu_trial::mode != gpu_trial::Mode::crt,
-            "GPU CRT does not support fractional assignments; unset RAPIDGLM_GPU");
+    bool fractional_gpu = o.fractional_assignments && gpu_trial::mode == gpu_trial::Mode::crt;
+    if (fractional_gpu) {
+        require(o.crt_draw == CrtDraw::direct && !o.reuse_by_target() && !o.shared_screen &&
+                    o.batch_scoring && !o.resampling.sequential_screen &&
+                    o.resampling.early_stop == 0 && !gpu_trial::crt_tuning.gasperini_tier2,
+                "fractional CUDA requires independent batched direct draws without early stopping");
+        require(design.cols >= 1 && design.cols <= 7, "fractional CUDA needs 1 to 7 columns");
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+        require(!gpu_trial::direct_enabled && gpu_trial::boundary.stage == gpu_trial::BoundaryPlan::off,
+                "fractional CUDA does not support adaptive or binary direct modes");
+#endif
+        fractional_gpu = !gpu_trial::fractional_limit(design.rows, design.cols, o.threads);
+    }
 #endif
     auto setup = detail::sceptre_setup(design, responses, assignments, guides, pairs, qc, o);
     const auto n = responses.rows;
@@ -1637,7 +1648,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     // compact coefficients and theta. Each worker reconstructs the per-cell
     // arrays on demand using the CPU scoring formulas.
     std::vector<FitResult> cuda_nulls;
-    const bool prefit = gpu_trial::mode == gpu_trial::Mode::crt && o.high_moi && o.crt &&
+    const bool prefit = gpu_trial::mode == gpu_trial::Mode::crt && !o.fractional_assignments &&
+                        o.high_moi && o.crt &&
                         !o.nt_controls && o.null_model == FitMethod::sceptre_null && !shard.nulls &&
                         cells.size() <= 1000000 && common_design.cols <= 7 &&
                         gpu_trial::fit_allowed(common_design, common_options);
@@ -1865,6 +1877,14 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         if (o.fractional_assignments)
             values = std::make_shared<const detail::PresenceValues>(
                 target.positions, target.presence, probabilities, o.presence_strata);
+#ifdef RAPIDGLM_CUDA_TRIAL
+        if (fractional_gpu) {
+            auto sampler = std::make_shared<Sampler>();
+            sampler->probabilities = std::move(probabilities);
+            sampler->presence = std::move(values);
+            return std::shared_ptr<const Sampler>(std::move(sampler));
+        }
+#endif
         auto sampler = crt_sampler(std::move(probabilities), o.crt_draw);
         sampler.presence = std::move(values);
         return std::make_shared<const Sampler>(std::move(sampler));
@@ -2242,7 +2262,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         // The assignment fit clears response offsets, weights and starts.
         // For complement controls its X is shared across all target contexts.
         // Keep the native path for sharded fits and shared draw streams.
-        if (o.high_moi && !reuse_draws && !shard.tasks && !shard.propensities &&
+        if (!o.fractional_assignments && o.high_moi && !reuse_draws && !shard.tasks &&
+            !shard.propensities &&
             gpu_trial::assignments_allowed(common_design, common_options)) {
             const auto p = common_design.cols;
             Vector xy(used.size() * p);
@@ -2272,7 +2293,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             Vector *fresh = nullptr;
 #ifdef RAPIDGLM_CUDA_TRIAL
             Vector probabilities;
-            if (gpu_trial::mode == gpu_trial::Mode::crt && !reuse_draws)
+            if (!o.fractional_assignments && gpu_trial::mode == gpu_trial::Mode::crt && !reuse_draws)
                 fresh = &probabilities;
 #endif
             const bool fitted = fit_propensity(
@@ -2573,6 +2594,13 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                     continue;
                 const auto &r = job->resampling;
 #ifdef RAPIDGLM_CUDA_TRIAL
+                if (fractional_gpu) {
+                    const auto *model = job->binary;
+                    finish_pair(*job, gpu_trial::fractional_crt(*model, *job->sampler, r,
+                                                                job->statistic, model != resident));
+                    resident = model;
+                    continue;
+                }
 #ifdef RAPIDGLM_GPU_ADAPTIVE
                 if (gpu_trial::cpu_reason &&
                     gpu_trial::boundary.stage != gpu_trial::BoundaryPlan::off) {

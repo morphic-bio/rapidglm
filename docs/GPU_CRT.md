@@ -7,6 +7,42 @@ draws there. CPU workers coordinate the batches, retry exceptional fits and
 adjust p-values. See [installation and API examples](GPU_SCEPTRE_C_API.md)
 for other datasets.
 
+## Fractional assignments
+
+The CUDA CLI and C++ support high-MOI CRTs with user-supplied presence
+values, complement controls and one to seven design columns including
+the intercept. C, Python and R do not expose this option.
+
+On the CUDA CLI, add `"fractional_assignments": true` and
+`"reuse_draws": false` to the [input file](CLI.md)
+and run `RAPIDGLM_GPU=crt rapidglm sceptre config.json`. Leave GPU fit,
+assignment and CRT overrides unset. In a CUDA C++ build with
+`RAPIDGLM_CUDA_TRIAL` and `src/gpu_trial.cpp`, set
+`gpu_trial::mode = gpu_trial::Mode::crt` and call
+`gpu_trial::configure_crt()` once before starting workers. Set the
+following fields on the options passed to `sceptre()`.
+
+```cpp
+o.fractional_assignments = true;
+o.crt_draw = CrtDraw::direct;
+o.reuse_draws = false;
+o.batch_scoring = true;
+```
+
+The host fits both models. Each CUDA batch returns its null scores to
+the host for ordinary calibration or counting. Larger draw budgets span
+batches. Leave sequential screening, shared screening and early stopping
+off. The binary options `gpu_direct`, `adaptive_empirical` and
+`gasperini_tier2` are incompatible.
+
+The run record gives the sampler in `crt_draw_used` and the number of
+completed fractional device tests in `gpu_trial.fractional_pairs`.
+With no device, insufficient workspace or more than one million cells,
+the CPU runs the direct sampler. See `gpu_trial.fallback` for the reason.
+For a separate CPU comparison choose `crt_draw: "direct"` with the same
+seed and stream keys. The default CPU hazard sampler uses different draws.
+See [the method](../METHODS.md#fractional-assignments) for tie handling.
+
 ## Whole-screen benchmark
 
 The preprint evaluates 7,418 genes against 3,776 enhancer targets in 207,324

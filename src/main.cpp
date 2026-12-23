@@ -307,8 +307,10 @@ int main(int argc, char **argv) {
                                             : options.family == Family::negative_binomial ? "ql"
                                                                                           : "lr");
         const auto effect_fits = config.get<std::string>("effect_fits", "significant");
-        const auto crt_draw =
-            config.get<std::string>("crt_draw", tier2 || gpu_direct ? "alias_philox" : "hazard");
+        const bool fractional =
+            command == "sceptre" && config.get<bool>("fractional_assignments", false);
+        const auto crt_draw = config.get<std::string>(
+            "crt_draw", fractional && gpu_crt ? "direct" : tier2 || gpu_direct ? "alias_philox" : "hazard");
         std::string approx;
         std::vector<std::size_t> resolved_budgets;
         bool reuse_draws = false;
@@ -323,17 +325,33 @@ int main(int argc, char **argv) {
         const auto targets_path = config.get<std::string>("targets", "");
         const bool grid_request = !targets_path.empty();
         const auto response_ids_path = config.get<std::string>("response_ids", "");
-        // The assignment matrix holds presence values in (0, 1].
-        const bool fractional =
-            command == "sceptre" && config.get<bool>("fractional_assignments", false);
         const auto presence_strata = config.get<std::size_t>("presence_strata", 10);
         // Entries, those below 1, and the sums of both (the run record).
         std::size_t presence_entries = 0, fractional_entries = 0;
         double presence_sum = 0, fractional_sum = 0;
         if (fractional) {
-            require(!gpu_crt && !gpu_direct && !adaptive && !tier2,
-                    "fractional_assignments runs on the CPU only: unset RAPIDGLM_GPU, gpu_direct, "
-                    "gasperini_tier2 and adaptive_empirical");
+            require(!gpu_direct && !adaptive && !tier2,
+                    "fractional_assignments excludes gpu_direct, gasperini_tier2 and adaptive_empirical");
+#ifdef RAPIDGLM_CUDA_TRIAL
+            if (gpu_crt) {
+                require(crt_draw == "direct" && gpu_trial::crt_mode == gpu_trial::CrtMode::original,
+                        "fractional CUDA requires crt_draw direct and no RAPIDGLM_GPU_CRT override");
+                require(batch_scoring && !sequential_screen && !shared_screen && !early_stop_p &&
+                            !config.get<bool>("reuse_draws", false),
+                        "fractional CUDA requires independent batched draws without early stopping");
+#ifdef RAPIDGLM_GPU_FITS
+                require(gpu_trial::fit_mode == gpu_trial::FitMode::cpu && !gpu_trial::binomial_assignments,
+                        "fractional CUDA requires host null and propensity fits");
+#endif
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+                if (const auto reason = gpu_trial::fractional_limit(design.rows, design.cols, threads)) {
+                    gpu_trial::cpu_reason = reason;
+                    gpu_trial::mode = gpu_trial::Mode::cpu;
+                    std::cerr << "Fractional CUDA draws using CPU (" << reason << ")\n";
+                }
+#endif
+            }
+#endif
         }
         io::require(!config.count("presence_strata") || fractional,
                     "presence_strata needs fractional_assignments");

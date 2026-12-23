@@ -1042,11 +1042,20 @@ known. Under the null both forms are the same, with the same score at `b = 0`,
 so the test does not change. Both are wrong if the values are not the
 probability that the guide is present.
 
-**Other settings.** Sequential screening, early stopping, batch scoring, shared
-draws by target, shared screen, tiles, grid requests, both fit checks and all
-three guide integrations work. Refused: low MOI, non-targeting-cell controls,
-permutations, and the CUDA CRT path, which includes
-`gpu_direct`, adaptive empirical confirmation and `gasperini_tier2`.
+**Other settings.** The CPU supports sequential screening, early stopping,
+batch scoring, shared draws by target, a shared screen, tiles, grid requests,
+both fit checks and all three guide integrations. Fractional assignments
+require high MOI and CRT with complement controls.
+
+The [fractional CUDA path](docs/GPU_CRT.md#fractional-assignments) uses
+independent batched direct draws. For each draw, a warp selects cells and
+indexes the independent value stream in increasing cell order. If a bounded
+integer draw needs a retry, or the score is within 1e-9 times the greater of
+one and the absolute observed score, the device repeats the draw in cell
+order. This preserves inclusive tail comparisons. The host processes the
+returned scores with the same staging, tail calibration and counted fallback
+as on CPU. Binary `gpu_direct`, adaptive confirmation and `gasperini_tier2`
+remain unavailable for fractions.
 
 ### Mergeable null start
 

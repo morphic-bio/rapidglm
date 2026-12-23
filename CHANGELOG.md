@@ -18,14 +18,18 @@
   the user. Score, effect fits and pair QC use them, and the CRT gives redrawn
   cells observed values within strata of the fitted probability
   (`presence_strata`, default 10). `fractional_effect: "mixture"` fits the
-  effect as a mixture instead of log-linearly. CPU only. Calibration on real
+  effect as a mixture instead of log-linearly. Calibration on real
   data is not established: check negative controls. See
   [METHODS.md](METHODS.md#fractional-assignments). Yes/no behaviour is
   unchanged.
 - Allow Pareto tails (`pareto_controls`, `pareto_rule`) with
-  `fractional_assignments` on the CPU. In fractional runs a Pareto fallback
+  `fractional_assignments`. In fractional runs a Pareto fallback
   never keeps a skew-normal probability: the counted one of the pair's draws
   replaces it. Yes/no behaviour is unchanged.
+
+- Enable fractional high-MOI CRT draws on CUDA for the CLI and C++.
+  Independent direct draws support one to seven design columns and
+  return scores for host calibration. See [GPU_CRT.md](docs/GPU_CRT.md#fractional-assignments).
 
 ## 1.8.0 (2026-12-21)
 

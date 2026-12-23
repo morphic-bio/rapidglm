@@ -338,6 +338,14 @@ fitted probability within which redrawn cells take observed values.
 gives the statistic, pair QC, resampling, its limits and the settings that are
 refused.
 
+For [fractional CUDA draws](GPU_CRT.md#fractional-assignments) set
+`RAPIDGLM_GPU=crt` on the CUDA CLI and use independent batches
+(`reuse_draws: false`, `batch_scoring: true`). The sampler defaults to
+`direct` for this request, including CPU fallback. Set `crt_draw: "direct"`
+explicitly to repeat those streams in a CPU run. The CPU default is
+`hazard`. Check `crt_draw_used` in the run record. C, Python and R do
+not expose fractional assignments.
+
 **Stream keys** (`stream_keys`). With `identity`, the default, shared draws
 depend on the seed and target (guide for a per-guide test). Independent
 draws also depend on the response ID in `response_ids`, or the response
@@ -546,7 +554,7 @@ Gasperini Tier 2 screens have their own stopping rules and cannot be combined
 with Pareto fitting. Leave all Pareto keys out for the ordinary workflow.
 
 Fractional assignments (above) can be used in both steps, with
-any `presence_strata`, on the CPU. Fit the rule with the same kind of values
+any `presence_strata`, on CPU or CUDA. Fit the rule with the same kind of values
 and settings as the screen.
 
 **Fit on controls.** Choose null pairs and assign whole targets to folds before

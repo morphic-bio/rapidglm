@@ -53,7 +53,7 @@ void configure_crt() {
         throw std::invalid_argument("RAPIDGLM_GPU_CRT_LOW_VRAM expects auto, 0 or 1");
 }
 namespace {
-std::atomic<std::uint64_t> resident_draws{0};
+std::atomic<std::uint64_t> resident_draws{0}, fractional_pairs{0};
 std::atomic<std::uint64_t> batches{0}, draws{0}, variants{0};
 std::atomic<std::uint64_t> cached_tables{0}, cached_bytes{0}, table_hits{0}, streamed_tables{0};
 std::atomic<std::uint64_t> cache_passes{0}, largest_cache_bytes{0};
@@ -75,6 +75,7 @@ std::atomic<std::uint64_t> empirical_pairs{0}, screen_stops{0}, result_bytes{0};
 
 constexpr const char *source =
 #include "gpu_kernels.inc"
+#include "gpu_fractional.inc"
     ;
 
 struct Module {
@@ -82,12 +83,15 @@ struct Module {
     CUfunction shuffle{}, scale{};
     CUfunction gaussian{}, bound{}, choose{}, generate{}, records{}, projected{}, empirical{},
         count_tails{}, pack{};
-    Module() {
+    CUfunction fractional{};
+    explicit Module(bool fractions = false) {
         cudaDeviceProp prop{};
         CHECK_GPU(cudaGetDeviceProperties(&prop, 0));
         std::string arch =
             "--gpu-architecture=sm_" + std::to_string(prop.major) + std::to_string(prop.minor);
         std::vector<const char *> options{arch.c_str(), "--fmad=false"};
+        if (fractions)
+            options.push_back("-DFRACTIONAL_CRT");
         if (crt_mode != CrtMode::original)
             options.push_back("-DRESIDENT_CRT");
         options.push_back(crt_tuning.targets == 64 ? "-DCRT_TARGETS=64" : "-DCRT_TARGETS=32");
@@ -124,6 +128,10 @@ struct Module {
             throw;
         }
         nvrtcDestroyProgram(&prog);
+        if (fractions) {
+            CHECK_GPU(cuModuleGetFunction(&fractional, module, "fractional"));
+            return;
+        }
         CHECK_GPU(cuModuleGetFunction(&shuffle, module, "shuffle_gaussian"));
         CHECK_GPU(cuModuleGetFunction(&scale, module, "scale_gaussian"));
         CHECK_GPU(cuModuleGetFunction(&gaussian, module, "gaussian_max"));
@@ -215,6 +223,11 @@ constexpr std::size_t projected_parameter_bytes =
     sizeof(Tile<64, 7>) + 2 * sizeof(double *) + 4 * sizeof(int) + sizeof(unsigned);
 static_assert(projected_parameter_bytes == 4076 && projected_parameter_bytes <= 4096,
               "projected exceeds the CUDA 12.0 kernel parameter limit");
+struct ValueBin {
+    std::uint64_t reciprocal;
+    unsigned start, size, threshold;
+};
+static_assert(sizeof(ValueBin) == 24);
 struct Worker {
     cudaStream_t stream{};
     cublasHandle_t handle{};
@@ -230,6 +243,8 @@ struct Worker {
         return pinned;
     }
     Buffer<unsigned char> chosen;
+    Buffer<ValueBin> bins;
+    Buffer<double> pool, inverse, correction;
     Buffer<std::uint32_t> guide, starts, counts;
     int observations = 0;
 #ifdef RAPIDGLM_GPU_FITS
@@ -298,6 +313,7 @@ void begin_screen() {
     variants = draws = batches = counted_pairs = direct_pairs = cache_passes = largest_cache_bytes =
         0;
     cached_tables = cached_bytes = table_hits = streamed_tables = max_cache_budget = 0;
+    fractional_pairs = 0;
     resident_draws = empirical_pairs = screen_stops = result_bytes = 0;
     split_cache = false;
     using Key = std::tuple<CrtMode, bool, std::size_t, bool, bool, bool, bool>;
@@ -362,7 +378,10 @@ void write_record(std::ostream &out) {
         << (mode == Mode::nb ? ", \"nb_permutations\": " : ", \"crt_draws\": ") << draws.load()
         << ", \"variant_scores_screened\": " << variants.load();
     if (mode == Mode::crt) {
-        if (draws.load())
+        if (fractional_pairs.load())
+            out << ", \"fractional_pairs\": " << fractional_pairs.load()
+                << ", \"fractional_rng\": \"philox4x32-10\"";
+        else if (draws.load())
             out << ", \"hazard_rng\": \"" << (philox_hazard ? "philox4x32-10" : "ars-10") << "\"";
         if (crt_mode == CrtMode::fused || crt_mode == CrtMode::packed)
             out << ", \"low_vram_policy\": \""
@@ -389,7 +408,8 @@ void write_record(std::ostream &out) {
         out << ", \"target_limit\": " << crt_tuning.targets
             << ", \"score_limit\": " << crt_tuning.scores
             << ", \"pinned_results\": " << (crt_tuning.pinned ? "true" : "false");
-        const char *name = crt_mode == CrtMode::original  ? "original"
+        const char *name = fractional_pairs.load()        ? "fractional"
+                           : crt_mode == CrtMode::original  ? "original"
                            : crt_mode == CrtMode::sums    ? "sums"
                            : crt_mode == CrtMode::project ? "project"
                            : crt_mode == CrtMode::packed  ? "packed"
@@ -400,6 +420,104 @@ void write_record(std::ostream &out) {
             << ", \"screen_stops\": " << screen_stops.load();
     }
     out << "}";
+}
+
+// The fractional sampler shares the worker stream but keeps its own small
+// projection and stratum buffers. One response can serve many guide pairs.
+const char *fractional_limit(std::size_t n, std::size_t columns, int threads) {
+    if (n > detail::AliasTable::max_cells || columns < 1 || columns > 7)
+        return "kernel_limits";
+    const char *key = "RAPIDGLM_GPU_WORKSPACE_MB";
+    const auto limit = cache_limit_bytes(key, std::getenv(key));
+    int devices = 0;
+    const auto available = cudaGetDeviceCount(&devices);
+    if (available == cudaErrorNoDevice || available == cudaErrorInsufficientDriver ||
+        (available == cudaSuccess && !devices))
+        return "no_device";
+    CHECK_GPU(available);
+    CHECK_GPU(cudaSetDevice(0));
+    std::size_t free = 0, total = 0;
+    const auto capacity = cudaMemGetInfo(&free, &total);
+    if (capacity == cudaErrorMemoryAllocation)
+        return "insufficient_workspace";
+    CHECK_GPU(capacity);
+    // Records, probabilities, presence pool, strata, bins, projection and scores.
+    const auto bytes = sizeof(double) * (crt_tuning.scores + n * (columns + 4) + 56) +
+                       n + sizeof(ValueBin) * detail::PresenceValues::max_strata;
+    const auto usable = std::min(free, limit);
+    constexpr auto reserve = std::size_t(256) << 20;
+    return usable <= reserve || (usable - reserve) / 3 / bytes < std::size_t(threads)
+               ? "insufficient_workspace"
+               : nullptr;
+}
+
+ResampleResult fractional_crt(const BinaryScoreWorkspace &model, const Sampler &sampler,
+                               const ResampleOptions &options, double observed, bool upload) {
+    auto &w = worker();
+    // This module always supports 1..7 columns. Both streams are explicit.
+    static const Module kernels(true);
+    const auto &v = *sampler.presence;
+    const unsigned n = model.observations(), p = model.columns;
+    require(n && p && p <= 7 && model.stride == p + 2 && sampler.probabilities.size() == n &&
+                model.inverse.values.size() == p * p && model.correction.size() == p &&
+                !v.pool.empty() && v.pool.size() <= n && v.start.size() >= 2 &&
+                v.start.size() <= detail::PresenceValues::max_strata + 1 &&
+                v.start.back() == v.pool.size() && (v.stratum.empty() || v.stratum.size() == n),
+            "invalid fractional CUDA workspace");
+    if (upload) {
+        response(model.cells.data(), n, model.stride);
+        w.inverse.send(model.inverse.values.data(), p * p, w.stream);
+        w.correction.send(model.correction.data(), p, w.stream);
+    }
+    std::array<ValueBin, detail::PresenceValues::max_strata> bins;
+    for (std::size_t j = 0; j + 1 < v.start.size(); ++j) {
+        const unsigned size = v.start[j + 1] - v.start[j];
+        require(size && size <= n, "invalid fractional CUDA stratum");
+        bins[j] = {UINT64_MAX / size, unsigned(v.start[j]), size,
+                   unsigned((-std::uint64_t(size)) % size)};
+    }
+    w.bins.send(bins.data(), v.start.size() - 1, w.stream);
+    w.end.send(sampler.probabilities.data(), n, w.stream);
+    w.pool.send(v.pool.data(), v.pool.size(), w.stream);
+    if (!v.stratum.empty())
+        w.chosen.send(v.stratum.data(), n, w.stream);
+    struct {
+        const double *prob, *pool, *records, *inverse, *correction;
+        const unsigned char *strata;
+        const ValueBin *bins;
+        unsigned n, p;
+        double scale;
+    } data{w.end.data, w.pool.data, w.cells.data, w.inverse.data, w.correction.data,
+           v.stratum.empty() ? nullptr : w.chosen.data, w.bins.data, n, p, model.scale};
+    static_assert(sizeof(data) == 72);
+    detail::NullStages stages(options, observed);
+    do {
+        const Stream cells = stages.stream();
+        const auto values = detail::PresenceValues::stream(cells.seed, cells.test);
+        require(cells.test <= UINT32_MAX && values.test <= UINT32_MAX, "invalid CUDA draw key");
+        struct {
+            std::uint64_t seed, value_seed;
+            unsigned test, value_test;
+        } streams{cells.seed, values.seed, unsigned(cells.test), unsigned(values.test)};
+        static_assert(sizeof(streams) == 24);
+        for (auto pos = stages.begin(); pos < stages.end();) {
+            unsigned first = pos, count = std::min(crt_tuning.scores, stages.end() - pos);
+            w.sums.resize(count);
+            void *args[] = {&data, &streams, &first, &count, &observed, &w.sums.data};
+            CHECK_GPU(cuLaunchKernel(kernels.fractional, (count + 3) / 4, 1, 1, 128, 1, 1, 0,
+                                     w.stream, args, nullptr));
+            auto *out = stages.null() + pos;
+            w.sums.receive(out, count, w.stream);
+            require(std::all_of(out, out + count, [](double x) { return std::isfinite(x); }),
+                    "nonfinite CUDA fractional score");
+            draws += count;
+            result_bytes += count * sizeof(double);
+            ++batches;
+            pos += count;
+        }
+    } while (!stages.next());
+    ++fractional_pairs;
+    return std::move(stages.result());
 }
 
 void gaussian_genotypes(const float *g, const double *inverse_info, int n, int m) {
