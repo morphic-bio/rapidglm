@@ -1,5 +1,5 @@
 #pragma once
-#include "gpu_adaptive.hpp"
+#include "adaptive_recount.hpp"
 #include "pareto_cli.hpp"
 
 namespace rapidglm::cli {
@@ -75,8 +75,6 @@ struct AdaptiveControls {
         o.resampling.budgets = {499, gpu_trial::calibration_draws};
         o.resampling.screen = .02;
         std::vector<PairResult> fixed;
-        Vector p;
-        std::vector<std::size_t> failed, draws;
         for (const auto &entry : folds) {
             const auto &fold = entry.second;
             o.pareto_rule = fold.rule;
@@ -85,59 +83,13 @@ struct AdaptiveControls {
             for (const auto &r : block.tests) {
                 if (r.status == "failed_pair_qc")
                     continue;
-                require(r.status == "ok" && std::isfinite(r.p_value) && std::isfinite(r.native_p),
-                        "failed held-out control test");
-                if (pareto::is_fallback(r.pareto_status))
-                    failed.push_back(fixed.size());
                 fixed.push_back(r);
-                p.push_back(r.p_value);
-                draws.push_back(r.draws);
             }
             require(fixed.size() - before == fold.held, "held-out fold differs from training QC");
         }
-        const auto fixed_q = adjust_pvalues(p);
-        o.pareto_rule.reset();
-        o.pareto_fallback.reset();
-        o.resampling.screen = 0;
-        auto recount = [&](const std::vector<std::size_t> &ids, std::uint64_t seed,
-                           std::size_t budget) {
-            std::vector<Pair> pairs;
-            for (auto i : ids)
-                pairs.push_back({fixed[i].response, fixed[i].target, fixed[i].kind});
-            o.resampling.seed = seed;
-            o.resampling.budgets = {budget};
-            const auto run = sceptre(design, counts, assignments, guides, pairs, qc, o);
-            require(run.tests.size() == ids.size(), "incomplete control recount");
-            Vector result;
-            for (const auto &r : run.tests) {
-                const auto &pair = pairs[result.size()];
-                require(r.response == pair.response && r.target == pair.target &&
-                            r.kind == pair.kind && r.status == "ok" && r.draws == budget &&
-                            !r.approximation && std::isfinite(r.p_value),
-                        "invalid held-out control recount");
-                result.push_back(r.p_value);
-            }
-            return result;
-        };
-        // No failed control is screened out. A fresh pilot may choose its
-        // depth, never its eligibility. Confirmation reuses draw IDs from 0.
-        std::map<std::size_t, std::vector<std::size_t>> groups;
-        if (!failed.empty() && depths.easy != depths.hard) {
-            const auto pilot = recount(failed, pilot_seed, depths.pilot);
-            for (std::size_t j = 0; j < failed.size(); ++j) {
-                const auto rare = std::size_t(std::llround(pilot[j] * (depths.pilot + 1) / 2)) - 1;
-                groups[rare <= depths.easy_limit ? depths.easy : depths.hard].push_back(failed[j]);
-            }
-        } else if (!failed.empty())
-            groups[depths.hard] = failed;
-        for (const auto &[budget, ids] : groups) {
-            const auto full = recount(ids, confirmation_seed, budget);
-            for (std::size_t j = 0; j < ids.size(); ++j) {
-                p[ids[j]] = full[j];
-                draws[ids[j]] = budget;
-            }
-        }
-        const auto q = adjust_pvalues(p);
+        const auto [fixed_q, p, q, draws] =
+            t3::recount_controls(design, counts, assignments, guides, qc, o, depths, pilot_seed,
+                                 confirmation_seed, fixed);
         tiles::write_atomically(prefix + ".held.tsv", [&](std::ostream &out) {
             out << "response\ttarget\tfold\tdraws\tp_native\tpareto_status\tp_value\tfixed_q"
                    "\tconfirmation_draws\tconfirmation_p\tadaptive_p\tadaptive_q\n"
