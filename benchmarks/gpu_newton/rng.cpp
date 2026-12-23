@@ -103,10 +103,10 @@ CUmodule compile() {
     const std::string arch =
         "--gpu-architecture=sm_" + std::to_string(prop.major) + std::to_string(prop.minor);
     const char *opts[] = {arch.c_str(), "--fmad=false", "-DRESIDENT_CRT", "-DPACKED_CRT",
-                          "-DFUSED_CRT"};
+                          "-DFUSED_CRT", "-DCRT_TARGETS=32", "-DCRT_COLUMNS=6"};
     nvrtcProgram program{};
     CHECK(nvrtcCreateProgram(&program, code, "rng.cu", 0, nullptr, nullptr));
-    if (nvrtcCompileProgram(program, 5, opts) != NVRTC_SUCCESS) {
+    if (nvrtcCompileProgram(program, sizeof(opts) / sizeof(*opts), opts) != NVRTC_SUCCESS) {
         std::size_t size;
         CHECK(nvrtcGetProgramLogSize(program, &size));
         std::vector<char> log(size);
