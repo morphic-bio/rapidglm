@@ -4,6 +4,19 @@
 namespace t3 {
 // A frozen held-out family uses the same depths as discovery. Keep the
 // original results for auditing and repeat only the counted fallbacks.
+// Match the finite training family. A failed model has no P value, while
+// a failed tail fit still has a valid counted P and must be recounted.
+inline bool fitted_control(const PairResult &r) {
+    if (r.status != "ok") {
+        require(std::isnan(r.native_p) && std::isnan(r.p_value) && r.status != "not_run",
+                "inconsistent held-out control failure");
+        return false;
+    }
+    require(std::isfinite(r.native_p) && std::isfinite(r.p_value),
+            "missing P value for fitted held-out control");
+    return true;
+}
+
 struct HeldOut {
     Vector fixed_q, p, q;
     std::vector<std::size_t> draws;

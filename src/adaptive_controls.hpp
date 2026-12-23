@@ -65,28 +65,40 @@ struct AdaptiveControls {
         }
     }
 
-    void check(const std::string &prefix, const Matrix &design, const CountMatrix &counts,
+    std::vector<PairResult> fixed;
+    std::size_t excluded = 0;
+
+    // Validate the entire frozen panel before allocating any discovery blocks.
+    void prepare(const Matrix &design, const CountMatrix &counts,
                const SparseCSC &assignments, const std::vector<Guide> &guides, const CellQC &qc,
-               SceptreOptions o, const t3::Depths &depths, std::uint64_t confirmation_seed) const {
-        const auto pilot_seed = o.resampling.seed;
+               SceptreOptions o, std::uint64_t confirmation_seed) {
         o.effect_fits = EffectFits::none;
         o.resampling.seed = confirmation_seed;
         o.resampling.confirm = 0;
         o.resampling.budgets = {499, gpu_trial::calibration_draws};
         o.resampling.screen = .02;
-        std::vector<PairResult> fixed;
         for (const auto &entry : folds) {
             const auto &fold = entry.second;
             o.pareto_rule = fold.rule;
             const auto block = sceptre(design, counts, assignments, guides, fold.pairs, qc, o);
             const auto before = fixed.size();
             for (const auto &r : block.tests) {
-                if (r.status == "failed_pair_qc")
+                if (!t3::fitted_control(r)) {
+                    ++excluded;
                     continue;
+                }
                 fixed.push_back(r);
             }
             require(fixed.size() - before == fold.held, "held-out fold differs from training QC");
         }
+        if (excluded)
+            std::cerr << "Excluded " << excluded << " held-out controls without P values\n";
+    }
+
+    void check(const std::string &prefix, const Matrix &design, const CountMatrix &counts,
+               const SparseCSC &assignments, const std::vector<Guide> &guides, const CellQC &qc,
+               SceptreOptions o, const t3::Depths &depths, std::uint64_t confirmation_seed) const {
+        const auto pilot_seed = o.resampling.seed;
         const auto [fixed_q, p, q, draws] =
             t3::recount_controls(design, counts, assignments, guides, qc, o, depths, pilot_seed,
                                  confirmation_seed, fixed);

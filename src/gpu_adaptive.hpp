@@ -76,6 +76,7 @@ std::size_t threshold(std::size_t n, double p, double risk) {
 }
 struct Depths {
     std::size_t pilot, easy, hard, easy_limit;
+    bool prior_exceeded = false;
 };
 template <class Config>
 SceptreResult run(const Config &config, const std::string &prefix, const Matrix &design,
@@ -340,12 +341,16 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
     // When the screen cannot resolve a rejection, use only the independent
     // planning estimate to set budgets. This does not assign a significant p.
     const double t = r ? o.alpha * r / m : t0;
+    const bool prior_exceeded = t > guard;
+    if (prior_exceeded)
+        std::cerr << "Warning: adaptive pilot cutoff exceeds 1.5 times the planned threshold. "
+                     "Screening may have lost discoveries. Review prior_r and prior_m.\n";
     const auto easy = odd(10 / t, 999999, 4999999);
     const auto hard = odd(40 / t, 999999, 9999999);
     const auto final_cut = threshold(budget, 1.5 * t / 2, 0.005 / plan.checkpoints.size());
     const auto light_max = std::max(0L, long(std::floor(t * (budget + 1) / 8.)) - 1);
     if (depths)
-        *depths = {budget, easy, hard, std::size_t(light_max)};
+        *depths = {budget, easy, hard, std::size_t(light_max), prior_exceeded};
     std::vector<Pair> selected;
     std::size_t strong = 0;
     std::ofstream routing(prefix + ".route.tsv");

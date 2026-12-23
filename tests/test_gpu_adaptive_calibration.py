@@ -3,6 +3,7 @@ import csv
 import json
 import math
 import os
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -58,6 +59,49 @@ class Calibration(unittest.TestCase):
                     else:
                         self.assertTrue(math.isclose(float(row["p_value"]),
                                                      float(prefix["p_value"]), rel_tol=1e-5))
+
+    def test_planning_warning(self):
+        settings = dict(self.plan, prior_m=600)
+        proc, rows, record = self.data.sceptre_run("underplanned", self.cfg, **settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(record["prior_exceeded"])
+        self.assertIn("planned threshold", proc.stderr)
+
+    def test_unfittable_control(self):
+        for case in ("propensity_separation", "null_converged_boundary"):
+            with self.subTest(case=case):
+                data = self.data.screen()
+                cfg = dict(data["config"], alpha=.1, threads=2, gpu_direct=True)
+                for key in ("budgets", "screen"):
+                    cfg.pop(key)
+                self.cfg = cfg
+                cfg["design"] = self.data.file("batch.tsv", "".join(
+                    f"1\t{int(c >= 180)}\n" for c in range(360)))
+                # Matrix Market indices are one-based. Restrict guide g4 or
+                # gene 4 to the first batch without failing marginal pair QC.
+                key = "assignments" if case == "propensity_separation" else "responses"
+                lines = Path(cfg[key]).read_text().splitlines()
+                kept = [r for r in lines[2:] if int(r.split()[0]) != 5 or int(r.split()[1]) <= 180]
+                lines[1] = " ".join(lines[1].split()[:2] + [str(len(kept))])
+                cfg[key] = self.data.file("batch.mtx", "\n".join(lines[:2] + kept) + "\n")
+                folds = self.data.file("folds.tsv", "target\tfold\nT0\t1\nT1\t2\nT2\t1\nT3\t2\n")
+                panel = self.data.pairs_file("panel.tsv", [p for p in data["pairs"] if p[1] != "NT"])
+                train, _ = self.execute("train_" + case, pairs=panel, pareto_controls=folds,
+                                        seed=43, budgets=[499, 199999], screen=.02, effect_fits="none")
+                self.assertIn(case, {r["status"] for r in train})
+                rule = self.data.root / ("train_" + case + ".pareto.json")
+                settings = dict(self.plan, pareto_rule=str(rule), effect_fits="significant",
+                                pairs=self.data.pairs_file("other.tsv", [(2, "NT", "discovery")]))
+                reference, _ = self.execute("reference_" + case, **settings)
+                actual, record = self.execute(case, **settings, pareto_holdout=panel, pareto_folds=folds)
+                self.assertEqual(actual, reference)
+                with (self.data.root / (case + ".held.tsv")).open() as f:
+                    rows = list(csv.DictReader(f, delimiter="\t"))
+                expected = {(r["response"], r["target"]) for r in train if r["status"] == "ok"}
+                self.assertEqual({(r["response"], r["target"]) for r in rows}, expected)
+                self.assertEqual(record["held_fitted"], len(expected))
+                self.assertEqual(record["held_excluded"], len(train) - len(expected))
+                self.assertEqual(len(rows), json.loads(rule.read_text())["tested"])
 
     def test_holdout(self):
         fixture = self.data.screen()

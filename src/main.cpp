@@ -319,6 +319,8 @@ int main(int argc, char **argv) {
                                                 : tier2 || gpu_direct ? "alias_philox"
                                                                       : "hazard");
         std::string approx;
+        std::size_t held_fitted = 0, held_excluded = 0;
+        bool prior_exceeded = false;
         std::vector<std::size_t> resolved_budgets;
         bool reuse_draws = false;
         std::string fit_check_name;
@@ -697,6 +699,10 @@ int main(int argc, char **argv) {
                     o.resampling.budgets.push_back(v.second.get_value<std::size_t>());
             }
             resolved_budgets = o.resampling.budgets;
+            if (frozen && !adaptive && frozen->learned_draws && !resolved_budgets.empty() &&
+                frozen->learned_draws != resolved_budgets.back())
+                std::cerr << "Warning: Pareto rule learned_draws " << frozen->learned_draws
+                          << " differs from final draw budget " << resolved_budgets.back() << '\n';
             o.resampling.screen = config.get<double>("screen", adaptive ? 0. : o.resampling.screen);
             screen = o.resampling.screen;
             o.resampling.confirm = io::confirm_draws(config, o.resampling);
@@ -866,11 +872,17 @@ int main(int argc, char **argv) {
                 std::size_t excluded = 0;
                 const auto call_start = std::chrono::steady_clock::now();
                 std::optional<io::AdaptiveControls> controls;
-                if (holdout)
+                if (holdout) {
                     controls.emplace(config, hashes, counts.cols);
+                    controls->prepare(design, counts, assignments, guides, qc, o,
+                                      config.get<std::uint64_t>("confirmation_seed"));
+                    held_fitted = controls->fixed.size();
+                    held_excluded = controls->excluded;
+                }
                 t3::Depths depths{};
                 result = t3::run(config, prefix, design, counts, assignments, guides, qc, o,
                                  excluded, &depths, controls ? &controls->targets : nullptr);
+                prior_exceeded = depths.prior_exceeded;
                 if (controls)
                     controls->check(prefix, design, counts, assignments, guides, qc, o, depths,
                                     config.get<std::uint64_t>("confirmation_seed"));
@@ -1239,8 +1251,12 @@ int main(int argc, char **argv) {
                        << ", \"tile_responses\": " << tiled->tile_responses << "}";
             if (gpu_direct)
                 record << ",\n  \"gpu_direct\": true";
+            if (holdout)
+                record << ",\n  \"held_fitted\": " << held_fitted
+                       << ",\n  \"held_excluded\": " << held_excluded;
             if (adaptive)
-                record << ",\n  \"confirmation_seed\": "
+                record << ",\n  \"prior_exceeded\": " << (prior_exceeded ? "true" : "false")
+                       << ",\n  \"confirmation_seed\": "
                        << config.get<std::uint64_t>("confirmation_seed")
                        << ",\n  \"prior_m\": " << config.get<std::size_t>("prior_m")
                        << ",\n  \"prior_r\": " << config.get<std::size_t>("prior_r");

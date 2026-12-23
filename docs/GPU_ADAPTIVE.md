@@ -103,10 +103,23 @@ For an independent check, also supply `"pareto_holdout": "controls.tsv"`
 and `"pareto_folds": "folds.tsv"`. Use the original training files.
 The CLI checks both hashes, keeps these targets separate from the adaptive
 pair list, and applies the rule trained without each held-out fold.
-Each failed control gets a full confirmation count, including failures
+Before screening, the CLI verifies that each fold reproduces the number
+of control pairs with P values used in training. A model that cannot be
+fit, for example because of batch separation, supplies no P value. The
+run record gives the retained and omitted counts in `held_fitted` and
+`held_excluded`. Only retained pairs enter the held-out adjustment.
+Each failed tail fit gets a full confirmation count, including failures
 that would have been screened out. When the two budgets differ, the
 independent pilot chooses between them with the discovery cut for depth.
 The CLI pools the held-out tests across folds for their own BH adjustment.
+
+Choose a generous planning estimate for `prior_r` before screening.
+If the pilot cutoff exceeds 1.5 times the planned threshold, the program
+warns and records `prior_exceeded: true`. Previously discarded pairs may
+have been lost. Review the plan and rerun in a fresh directory before
+interpreting such a screen. The warning does not modify the selected pairs.
+For ordinary fixed-depth application, a warning flags a known training
+depth that differs from the final resampling budget.
 
 `.held.tsv` gives the fold, the original `draws`, `p_native`, `pareto_status`,
 `p_value` and `fixed_q`, followed by `confirmation_draws`, `confirmation_p`,
