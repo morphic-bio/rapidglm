@@ -1,6 +1,14 @@
 # Changelog
 
-## 1.9.0 (unreleased)
+## 1.9.0 (2026-12-24)
+
+- Share the draws of a target among its pairs on CUDA (`reuse_draws`), for
+  fitted and counted tails, from the CLI, C++, C, Python and R. With
+  `fit_check: "ks"` and no confirmation this gives the CPU's default scheme on
+  the GPU. An explicit `fit_check: "ks"` now shares draws by default on CUDA, as
+  on the CPU. In 1.8.0 it drew independently. An explicit `reuse_draws: true`
+  was scored on the CPU and now runs on the device. Other CUDA defaults keep
+  independent draws. See [GPU_CRT.md](docs/GPU_CRT.md#shared-draws-and-the-ks-check).
 
 - Apply a counted binary Pareto rule during adaptive confirmation in
   the CUDA CLI and its CPU fallback. Fit the first 199,999 scores and

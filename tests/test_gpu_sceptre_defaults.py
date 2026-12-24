@@ -31,7 +31,8 @@ class SceptreDefaults(unittest.TestCase):
     def evaluate(self, name, **kwargs):
         proc, rows, record = self.data.sceptre_run(name, self.config, **kwargs)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertFalse(record["reuse_draws"])
+        # As on the CPU, only an explicit KS check shares the draws of a target.
+        self.assertEqual(record["reuse_draws"], kwargs.get("fit_check") == "ks")
         self.assertEqual(record["gpu_trial"]["crt_draws"], sum(int(r["draws"]) for r in rows))
         return rows, record
 

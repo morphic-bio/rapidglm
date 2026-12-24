@@ -248,7 +248,8 @@ edger_ql <- function(counts, design, col_data = NULL, coefficient = NULL, contra
 #'   pairs_passing_qc_<kind> and family_size_<kind> (the size of the adjustment family).
 #' @param device "cpu" (default), "cuda" for high-MOI batched CRT with complement
 #'   controls, or "auto" to allow CPU fallback. CUDA defaults to independent
-#'   empirical draws unless fitted tails are requested.
+#'   empirical draws unless fitted tails are requested. With `fit_check = "ks"` the
+#'   pairs of a target share their draws on either device.
 #' @param gasperini_tier2 Use the CLI's adaptive empirical GPU schedule with alias_philox.
 sceptre <- function(responses, assignments, design, guides, pairs, cell_data = NULL,
                     moi = c("low", "high"), control_group = NULL, resampling_mechanism = NULL,

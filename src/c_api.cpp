@@ -306,7 +306,6 @@ struct SceptreExecution : ApplicationExecution {
 #ifdef RAPIDGLM_CUDA_C_API
         if (!cuda)
             return;
-        o.reuse_draws = false;
         if (c.fit_check == RAPIDGLM_FIT_CHECK_AUTO)
             r.fit_check = FitCheck::strict;
         if (!r.approximate && !c.budgets)

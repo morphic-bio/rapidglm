@@ -1514,6 +1514,18 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     std::vector<std::unique_ptr<FitResult>> effect_starts(
         o.effect_fits == EffectFits::all ? 0 : tasks.size());
     Matrix common_design = subset_rows(design, cells);
+    // CUDA generates every draw from its key, so pairs of a target that share
+    // a stream need no stored draws. The host stores them only for its own
+    // scoring. A pair that the device cannot take still finds them on first use.
+#ifdef RAPIDGLM_CUDA_TRIAL
+    const bool device_draws = gpu_trial::mode == gpu_trial::Mode::crt && batch_scoring &&
+                              !o.fractional_assignments && o.crt_draw != CrtDraw::thinned &&
+                              o.crt_draw != CrtDraw::direct && common_design.cols <= 7 &&
+                              cells.size() <= 1000000;
+#else
+    constexpr bool device_draws = false;
+#endif
+    const bool store_draws = reuse_draws && !device_draws;
     auto common_options = o.model;
     common_options.offset = subset(o.model.offset, cells);
     common_options.weights = subset(o.model.weights, cells);
@@ -1699,7 +1711,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     // On panels with many targets a single worker can feed the GPU while
     // the others prepare target samplers. Keep parallel packing for many
     // responses with relatively few targets. No extra thread pool is needed.
-    const bool overlap = prefit && batch_scoring && !reuse_draws && o.threads > 1 &&
+    const bool overlap = prefit && batch_scoring && !store_draws && o.threads > 1 &&
                          setup.target_contexts >= std::size_t(o.threads) &&
                          setup.target_contexts >= (batches.size() + 3) / 4;
     if (prefit && !overlap)
@@ -2062,7 +2074,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         // This branch is confined to the batched GPU path. Other pairs of
         // this response may still need the ordinary CPU score workspace.
         if (gpu_trial::fit_mode == gpu_trial::FitMode::compact && !cuda_nulls.empty() &&
-            batch_scoring && !reuse_draws && job->sampler->hazard &&
+            batch_scoring && !store_draws && job->sampler->hazard &&
             job->sampler->hazard->buckets) {
             if (!context.compact_binary) {
                 auto state = detail::score_state(x, null);
@@ -2265,8 +2277,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
 #ifdef RAPIDGLM_GPU_FITS
         // The assignment fit clears response offsets, weights and starts.
         // For complement controls its X is shared across all target contexts.
-        // Keep the native path for sharded fits and shared draw streams.
-        if (!o.fractional_assignments && o.high_moi && !reuse_draws && !shard.tasks &&
+        // Keep the native path for sharded fits and draws stored on the host.
+        if (!o.fractional_assignments && o.high_moi && !store_draws && !shard.tasks &&
             !shard.propensities && gpu_trial::assignments_allowed(common_design, common_options)) {
             const auto p = common_design.cols;
             Vector xy(used.size() * p);
@@ -2297,7 +2309,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
 #ifdef RAPIDGLM_CUDA_TRIAL
             Vector probabilities;
             if (!o.fractional_assignments && gpu_trial::mode == gpu_trial::Mode::crt &&
-                !reuse_draws)
+                !store_draws)
                 fresh = &probabilities;
 #endif
             const bool fitted = fit_propensity(
@@ -2312,7 +2324,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             if (!fitted)
                 return;
             const auto sampler = shared_sampler(target, common_design, fresh);
-            if (!reuse_draws || !sampler)
+            if (!store_draws || !sampler)
                 return;
             // The target's stream, as prepare_pair keys it with reuse_draws.
             const std::uint32_t domain = o.integration == Integration::union_guides ? 0 : 3;
@@ -2340,7 +2352,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         std::shared_ptr<const gpu_trial::CrtCache> crt_cache;
         if ((gpu_trial::crt_mode == gpu_trial::CrtMode::fused ||
              gpu_trial::crt_mode == gpu_trial::CrtMode::packed) &&
-            !reuse_draws && common_design.cols <= 7 && cells.size() <= 1000000) {
+            !store_draws && common_design.cols <= 7 && cells.size() <= 1000000) {
             std::vector<std::size_t> uses(setup.target_contexts);
             for (const auto &batch : batches)
                 for (auto i : batch)
@@ -2365,7 +2377,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         std::vector<detail::TransposedDraws> draw_groups;
         std::vector<std::vector<std::size_t>> group_targets;
         // (The transposed kernel scores indicators only.)
-        if (reuse_draws && !o.fractional_assignments && o.resampling.budgets[0] <= 65535) {
+        if (store_draws && !o.fractional_assignments && o.resampling.budgets[0] <= 65535) {
             const std::size_t per =
                 std::max<std::size_t>(1, detail::transposed_group_draws / o.resampling.budgets[0]);
             for (auto k : used)
@@ -2614,7 +2626,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                     continue;
                 }
 #endif
-                if (gpu_trial::mode == gpu_trial::Mode::crt && !reuse_draws &&
+                if (gpu_trial::mode == gpu_trial::Mode::crt && !store_draws &&
                     job->sampler->hazard && job->sampler->hazard->buckets &&
                     job->binary->stride <= 9 && cells.size() <= 1000000) {
                     const auto &w = *job->binary;

@@ -376,7 +376,9 @@ For empirical p-values use `approximation: "no_approximation"`.
 independent draws, no fitted tail and no skew-normal confirmation. It screens
 at 499 draws and continues pairs at or below 0.02 to 4,999,999 total draws.
 Explicit budgets replace both depths. Use `approximation: "skew_normal"` to
-request the prior strict GPU mode, or name a fit check explicitly.
+request the prior strict GPU mode, or name a fit check explicitly. With
+`fit_check: "ks"` the pairs of a target
+[share their draws](GPU_CRT.md#shared-draws-and-the-ks-check), as on the CPU.
 The record's `approximation` field determines whether `fit_check` is used.
 Set `adaptive_empirical` for [independent screening and confirmation](GPU_ADAPTIVE.md)
 with `prior_m`, `prior_r` and a distinct `confirmation_seed`. This also enables

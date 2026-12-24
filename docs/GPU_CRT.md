@@ -69,6 +69,10 @@ combination was measured once on development builds. Host load, output size
 and the statistical procedures vary across rows. The speedups compare complete
 workflows. Shared calls measure agreement with R SCEPTRE. Assessing biological accuracy requires independent evidence.
 
+The fitted-tail and adaptive rows above used independent draws for every pair.
+None of them repeats SCEPTRE's scheme. For that scheme see
+[shared draws](#shared-draws-and-the-ks-check).
+
 ## Prepare the input
 
 Place the [GSE120861](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE120861)
@@ -112,6 +116,35 @@ settings. The current GPU CLI defaults to direct empirical counting. The
 uses its own stopping rule and a compact result table. The regular CUDA CLI
 offers [adaptive empirical screening and confirmation](GPU_ADAPTIVE.md)
 with direct GPU draws for common targets.
+
+## Shared draws and the KS check
+
+From 1.9.0 the GPU can share the draws of a target among its pairs, as the CPU
+does. With budgets of 499, 4,999 and 19,999 draws, `fit_check: "ks"` and no
+confirmation, this follows SCEPTRE's scheme. The rule that accepts a fitted
+curve approximates SCEPTRE's, and the random numbers differ. From the prepared
+data directory, run the CLI with the
+[shared-draw configuration](../benchmarks/gpu_newton/adaptive_projection/shared.json)
+and the environment of the previous section.
+
+```json
+{"approximation": "skew_normal", "fit_check": "ks", "confirm_draws": 0,
+ "reuse_draws": true, "budgets": [499, 4999, 19999], "screen": 0.02}
+```
+
+- Each draw is keyed by the seed, the target and the number of the draw. The
+  device generates it again for every pair of the target, so nothing is stored
+  and the target groups of the low-memory mode do not change the results.
+- An explicit `fit_check: "ks"` shares draws by default, on the GPU as on the
+  CPU. Python and R follow the same rule with `device="cuda"` and
+  `fit_check="ks"`. In 1.8.0 the GPU drew independently for this request.
+- Without a fit check the GPU keeps its default of independent empirical counts.
+  The strict check also keeps independent draws.
+- `reuse_draws: true` in 1.8.0 scored every pair on the CPU. It now runs on the
+  device. Check `reuse_draws` and `gpu_trial.crt_draws` in the run record.
+- For the same draws on both devices, name the same sampler. The fused kernel
+  adds the cells of a draw in another order, so fitted p-values can differ in
+  their last digits.
 
 ## Memory
 

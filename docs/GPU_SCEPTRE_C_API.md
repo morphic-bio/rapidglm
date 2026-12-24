@@ -77,7 +77,9 @@ the same `budgets`, sampler, seed, response IDs and thread count. The sampler
 defaults to packed hazard on the empirical GPU path. `alias_philox` selects
 the fused alias kernel. Both Philox samplers require the CUDA build for CPU
 comparisons too. A fit check, positive confirmation budget or explicit
-`skew_normal` selects fitted tails on the GPU as in the CLI. To use the
+`skew_normal` selects fitted tails on the GPU as in the CLI. With `fit_check="ks"`
+the pairs of a target [share their draws](GPU_CRT.md#shared-draws-and-the-ks-check)
+on either device. To use the
 [Gasperini Tier 2 preset](GPU_CRT.md), supply `gasperini_tier2=True` in
 Python or `gasperini_tier2=TRUE` in R and leave the sampler and budgets
 unset. Its early stopping thresholds are specific to that panel. The

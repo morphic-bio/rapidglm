@@ -1,0 +1,28 @@
+{
+  "threads": 8,
+  "responses": "responses.mtx",
+  "assignments": "assignments.mtx",
+  "design": "design.tsv",
+  "guides": "guides.tsv",
+  "pairs": "pairs_tier3.tsv",
+  "moi": "high",
+  "cell_qc": false,
+  "seed": 20260930,
+  "stream_keys": "identity",
+  "fit_check": "ks",
+  "reuse_draws": true,
+  "batch_scoring": true,
+  "crt_draw": "alias_philox",
+  "approximation": "skew_normal",
+  "confirm_draws": 0,
+  "budgets": [
+    499,
+    4999,
+    19999
+  ],
+  "screen": 0.02,
+  "effect_fits": "significant",
+  "side": "both",
+  "alpha": 0.1,
+  "output": "shared"
+}

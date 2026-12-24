@@ -679,7 +679,8 @@ int main(int argc, char **argv) {
             o.resampling.approximate = approx == "skew_normal";
             if (gpu_crt) {
                 require(o.crt && !o.nt_controls, "GPU CRT requires CRT with complement controls");
-                o.reuse_draws = false;
+                if (fractional)
+                    o.reuse_draws = false;
                 if (o.resampling.approximate)
                     o.resampling.fit_check = FitCheck::strict;
                 else {
@@ -919,10 +920,12 @@ int main(int argc, char **argv) {
                 tiled->directory = checkpoint;
                 tiled->phase = config.get<std::string>("phase", "all");
                 tiled->tile = config.get<std::size_t>("tile", 0);
-                tiled->tile_targets = config.get<std::size_t>("tile_targets", reuse_draws ? 64 : 0);
+                // Few targets per tile bound the host's store of shared draws.
+                const bool store_draws = reuse_draws && !gpu_crt;
+                tiled->tile_targets = config.get<std::size_t>("tile_targets", store_draws ? 64 : 0);
                 tiled->tile_responses =
-                    config.get<std::size_t>("tile_responses", reuse_draws ? 0 : 256);
-                tiled->automatic = !reuse_draws && !config.count("tile_targets") &&
+                    config.get<std::size_t>("tile_responses", store_draws ? 0 : 256);
+                tiled->automatic = !store_draws && !config.count("tile_targets") &&
                                    !config.count("tile_responses");
                 // Inputs and settings that change results; not threads, scheduling,
                 // cache sizes, paths of the output or of the configuration itself.

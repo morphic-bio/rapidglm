@@ -7,6 +7,7 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 import scipy.io
+import scipy.sparse
 
 import rapidglm
 import test_gpu_sceptre_defaults
@@ -77,6 +78,22 @@ class CudaBindings(unittest.TestCase):
             self.assertGreater(gpu.attrs["gpu_draws"], 0)
             pd.testing.assert_frame_equal(cpu, gpu, rtol=1e-9, atol=1e-10)
         self.assertEqual(self.run_screen("cpu", budgets=[99]).attrs["device_used"], "cpu")
+
+    def test_ks_check_shares_the_draws_of_a_target(self):
+        # Copy the tested response. Its pairs share the draws of their targets.
+        self.inputs[1] = scipy.sparse.hstack((self.inputs[1], self.inputs[1][:, [2]])).tocsc()
+        copied = self.inputs[1].shape[1] - 1
+        pairs = self.inputs[4][self.inputs[4].kind == "discovery"]
+        self.inputs[4] = pd.concat((pairs, pairs.assign(response=copied)), ignore_index=True)
+        opts = dict(crt_draw="alias_philox", budgets=[99, 499, 4999], screen=0.5)
+        cpu, gpu = (self.run_screen(dev, fit_check="ks", **opts) for dev in ("cpu", "cuda"))
+        self.assertEqual(gpu.attrs["gpu_draws"], gpu.draws.sum())
+        self.assertTrue((gpu.approximation == 1).any())
+        pd.testing.assert_frame_equal(cpu, gpu, rtol=1e-8, atol=1e-9)
+        own = self.run_screen("cuda", fit_check="strict", confirm_draws=0, **opts)
+        for frame, same in ((gpu, True), (own, False)):
+            first, second = (frame[frame.response == r] for r in (2, copied))
+            self.assertEqual(np.array_equal(first.p_value, second.p_value), same)
 
 
 if __name__ == "__main__":
