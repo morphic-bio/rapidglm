@@ -1,6 +1,7 @@
 #pragma once
 #include "resampling.hpp"
 #include <boost/math/tools/minima.hpp>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -19,7 +20,20 @@ struct ParetoRule {
     std::size_t learned_draws = 0; // Zero for unknown or mixed depths.
 };
 
-enum class ParetoStatus { native, tail, central, fit_failed, endpoint, invalid_probability };
+// Keep the old status numbers stable. Value 4 was the obsolete endpoint fallback.
+enum class ParetoStatus {
+    native,
+    tail,
+    central,
+    fit_failed,
+    invalid_probability = 5,
+    exponential,
+    extended
+};
+inline bool fitted_tail(ParetoStatus status) {
+    return status == ParetoStatus::tail || status == ParetoStatus::exponential ||
+           status == ParetoStatus::extended;
+}
 inline const char *pareto_status(ParetoStatus status) {
     switch (status) {
     case ParetoStatus::native:
@@ -30,8 +44,10 @@ inline const char *pareto_status(ParetoStatus status) {
         return "central_empirical";
     case ParetoStatus::fit_failed:
         return "fit_fallback";
-    case ParetoStatus::endpoint:
-        return "endpoint_fallback";
+    case ParetoStatus::extended:
+        return "pareto_extended";
+    case ParetoStatus::exponential:
+        return "exponential";
     case ParetoStatus::invalid_probability:
         return "probability_fallback";
     }
@@ -168,14 +184,41 @@ struct Model {
             return {central, status};
         if (status != ParetoStatus::tail)
             return {native, status};
+        // Adjust before considering support. For a bounded fit, continue
+        // log survival along its tangent at the resolution of the draws
+        // used to fit this tail. The join depends only on the fitted null.
         const double k = std::min(1., tail.shape + rule.shape_addition);
         const double s = tail.scale * rule.scale_multiplier;
-        if (!(s + k * excess > 0))
-            return {native, ParetoStatus::endpoint};
-        const double p = 2. * tail.n / n * std::exp(log_survival(excess, k, s));
-        if (!(p > 0 && std::isfinite(p) && std::isfinite(s)))
+        if (!(s > 0 && std::isfinite(s) && std::isfinite(tail.shape) && std::isfinite(k) &&
+              std::isfinite(excess) && excess >= 0 && tail.n > 0 && tail.n <= n))
             return {native, ParetoStatus::invalid_probability};
-        return {std::min(1., p), status};
+        const double log_mass = std::log(2. * tail.n / n);
+        double log_p;
+        auto route = k == 0 ? ParetoStatus::exponential : ParetoStatus::tail;
+        if (k < 0) {
+            const double log_floor = std::log(2. / (n + 1.));
+            const double a = k * (log_mass - log_floor);
+            const double join = s * (std::expm1(a) / k);
+            if (excess >= join) {
+                // s + k * join, evaluated without cancellation.
+                const double local_scale = s * std::exp(a);
+                log_p = log_floor - (excess - join) / local_scale;
+                route = ParetoStatus::exponential;
+            } else {
+                log_p = log_mass + log_survival(excess, k, s);
+            }
+        } else {
+            log_p = log_mass + log_survival(excess, k, s);
+        }
+        // Mark estimates that the old pre-adjustment support check rejected.
+        if (route == ParetoStatus::tail && tail.shape < 0 && excess >= -tail.scale / tail.shape)
+            route = ParetoStatus::extended;
+        // Even a valid tail can underflow. Keep a positive, round-trippable
+        // value instead of reverting to the (much larger) Monte Carlo floor.
+        if (std::isnan(log_p))
+            return {native, ParetoStatus::invalid_probability};
+        const double p = std::max(std::numeric_limits<double>::min(), std::exp(log_p));
+        return {std::min(1., p), route};
     }
 };
 
@@ -189,8 +232,7 @@ inline double fallback(const ResampleResult &r, Side side, bool counted_fallback
                : r.p_value;
 }
 inline bool is_fallback(ParetoStatus status) {
-    return status == ParetoStatus::fit_failed || status == ParetoStatus::endpoint ||
-           status == ParetoStatus::invalid_probability;
+    return status == ParetoStatus::fit_failed || status == ParetoStatus::invalid_probability;
 }
 inline Vector scores(const ResampleResult &r, std::size_t depth) {
     require(depth && depth <= r.draws && r.null_statistics.size() == depth,
@@ -236,9 +278,7 @@ inline Model model(const Vector &a, double observed, double q) {
     } else {
         m.excess = observed < lo ? lo - observed : observed - hi;
         m.tail = observed < lo ? *l : *r;
-        // Preserve the original rule's fallback for a native finite endpoint.
-        m.status = m.tail.scale + m.tail.shape * m.excess > 0 ? ParetoStatus::tail
-                                                              : ParetoStatus::endpoint;
+        m.status = ParetoStatus::tail;
     }
     return m;
 }
@@ -251,7 +291,7 @@ struct Counts {
         ++pairs;
         for (std::size_t j = 0; j < levels.size(); ++j)
             hits[j] += e.p <= levels[j];
-        fitted += e.status == ParetoStatus::tail;
+        fitted += fitted_tail(e.status);
     }
     void merge(const Counts &other) {
         pairs += other.pairs;

@@ -419,7 +419,7 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
             "adaptive_empirical unexpected confirmation QC");
     for (std::size_t i = 0; i < candidates; ++i) {
         auto &v = result.tests[i];
-        const bool fitted = o.pareto_rule && v.pareto_status == ParetoStatus::tail;
+        const bool fitted = o.pareto_rule && fitted_tail(v.pareto_status);
         require(v.draws == plan.budgets[i] && v.approximation == fitted &&
                     std::isfinite(v.p_value) && (!o.pareto_rule || std::isfinite(v.native_p)) &&
                     (v.status == "ok" || v.status == "ok_effect_boundary" ||

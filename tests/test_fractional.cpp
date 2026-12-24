@@ -213,32 +213,36 @@ BOOST_AUTO_TEST_CASE(pareto_policy_all_fallbacks) {
         SceptreOptions o;
         o.pareto_fallback = policy;
         o.pareto_rule = ParetoRule{.95, 1., 0., policy};
-        for (auto reason : {ParetoStatus::fit_failed, ParetoStatus::endpoint,
-                            ParetoStatus::invalid_probability}) {
+        for (auto route :
+             {ParetoStatus::fit_failed, ParetoStatus::exponential, ParetoStatus::tail}) {
             ResampleResult r;
             r.valid = r.used_approximation = true;
             r.p_value = 1e-18;
             r.draws = 9999;
             r.statistic = 1e100;
             r.null_statistics.resize(r.draws);
-            // A bounded tail reaches its endpoint. A very small positive
-            // shape underflows at this score. Constant draws fail the fit.
+            // Constant draws fail the fit and fall back. A bounded tail and one
+            // with a very small positive shape give an estimate at any score.
             for (std::size_t i = 0; i < r.draws; ++i) {
                 const auto u = (i + .5) / r.draws;
-                const auto k = reason == ParetoStatus::endpoint ? -.25 : .025;
+                const auto k = route == ParetoStatus::exponential ? -.25 : .025;
                 const auto x = std::expm1(-k * std::log(2 * std::min(u, 1 - u))) / k;
-                if (reason != ParetoStatus::fit_failed)
+                if (route != ParetoStatus::fit_failed)
                     r.null_statistics[i] = u < .5 ? -x : x;
             }
             const auto model = pareto::model(pareto::scores(r), r.statistic, .95);
             const auto value = model.predict(pareto::fallback(r, Side::both, o.counted_fallback()),
                                              *o.pareto_rule);
-            BOOST_REQUIRE(value.status == reason);
-            BOOST_CHECK_EQUAL(value.p, counted ? 2. / (r.draws + 1) : r.p_value);
+            const bool failed = route == ParetoStatus::fit_failed;
+            BOOST_REQUIRE(value.status == route);
+            BOOST_REQUIRE(pareto::is_fallback(value.status) == failed);
+            BOOST_CHECK_EQUAL(value.p, !failed   ? std::numeric_limits<double>::min()
+                                       : counted ? 2. / (r.draws + 1)
+                                                 : r.p_value);
             ParetoCalibration fit({{"a", 0}, {"b", 1}});
             fit.observe("a", r, o.counted_fallback());
             fit.observe("b", r, o.counted_fallback());
-            BOOST_CHECK_EQUAL(fit.grid().front().hits[2], counted ? 0u : 2u);
+            BOOST_CHECK_EQUAL(fit.grid().front().hits[2], failed && counted ? 0u : 2u);
             BOOST_CHECK_THROW(fit.observe("b", r, !counted), std::invalid_argument);
         }
         o.pareto_rule->fallback = counted ? ParetoFallback::native : ParetoFallback::counted;

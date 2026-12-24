@@ -41,7 +41,7 @@ class ParetoScores(unittest.TestCase):
             train = run(label, gpu, pairs=panel, pareto_controls=controls)
             path = data.root / (label + ".pareto.json")
             rows = run(label + "_apply", gpu, pareto_rule=str(path))
-            self.assertTrue(any(r["pareto_status"] == "pareto" and r["p_value"] !=
+            self.assertTrue(any(r["pareto_status"] in ("pareto", "pareto_extended", "exponential") and r["p_value"] !=
                                 r["p_native"] for r in rows))
             outputs.append((train, json.loads(path.read_text()), rows))
         train = run("counted", True, pairs=panel, pareto_controls=controls,

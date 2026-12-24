@@ -7,7 +7,7 @@ the same. The C, Python and R interfaces do not expose this mode.
 
 ## Run
 
-Build the [CUDA CLI](../README.md#cuda-in-rapidglm-190). Start with a
+Build the [CUDA CLI](../README.md#cuda-in-rapidglm-191). Start with a
 [high-MOI SCEPTRE configuration](CLI.md) containing a count matrix,
 design, assignments, guides, an explicit pair list and a fresh output
 prefix. Add these fields, replacing the example planning values with
@@ -94,9 +94,9 @@ The rule must specify counted fallback, binary assignments and
 The pilot, routing and confirmation depths stay the same. Each candidate
 uses its first 199,999 confirmation scores for the existing two-sided
 fit and the full count for `p_native`. A usable tail or central empirical
-estimate supplies `p_value`. A failed fit, exceeded endpoint or invalid
-probability uses `p_native`. BH and significant-only effects use the
-resulting `p_value`. The CUDA path downloads only the prefix scores.
+estimate supplies `p_value`. A statistic beyond the end of a bounded fit gets
+an estimate. A failed fit or invalid probability uses `p_native`. BH and
+significant-only effects use the resulting `p_value`. The CUDA path downloads only the prefix scores.
 The CPU fallback retains the same prefix.
 
 For an independent check, also supply `"pareto_holdout": "controls.tsv"`

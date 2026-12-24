@@ -198,19 +198,67 @@ BOOST_AUTO_TEST_CASE(pareto_tail_fit_and_limits) {
     const ParetoRule rule{.95, 2., .1};
     pareto::Model m{ParetoStatus::tail, {-.1, 1., 100}, 4., 0., 2000};
     auto p = m.predict(.003, rule);
-    BOOST_CHECK(p.status == ParetoStatus::tail);
+    BOOST_CHECK(p.status == ParetoStatus::exponential);
     BOOST_CHECK_SMALL(p.p - .1 * std::exp(-2), 1e-14);
     m.tail.shape = .95;
     BOOST_CHECK_SMALL(m.predict(.003, rule).p - .1 / 3., 1e-14);
     m.tail.shape = -.4;
     m.excess = 20;
-    BOOST_CHECK(m.predict(.003, rule).status == ParetoStatus::endpoint);
-    BOOST_CHECK_EQUAL(m.predict(.003, rule).p, .003);
+    BOOST_CHECK(m.predict(.003, rule).status == ParetoStatus::exponential);
+    BOOST_CHECK(m.predict(.003, rule).p > 0 && m.predict(.003, rule).p < 2. / 2001);
     m.tail.shape = -.1;
     m.excess = 2000;
+    BOOST_CHECK_EQUAL(m.predict(.003, rule).p, std::numeric_limits<double>::min());
+    m.tail.scale = std::numeric_limits<double>::infinity();
     BOOST_CHECK(m.predict(.003, rule).status == ParetoStatus::invalid_probability);
     BOOST_CHECK_EQUAL(m.predict(.003, rule).p, .003);
     BOOST_CHECK_THROW(pareto::validate(ParetoRule{.8, 1., 0.}), std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(pareto_adjust_before_predict_and_no_endpoint_reversal) {
+    // Both former endpoints (10 and 40) fall in this sweep.
+    pareto::Model m{ParetoStatus::tail, {-.1, 1., 100}, 0., 0., 2000};
+    const ParetoRule bounded{.95, 2., .05}, unbounded{.95, 2., .2};
+    const double floor = 2. / 2001;
+    const double join = 40 * (1 - std::pow(floor / .1, .05));
+    double previous = 1.;
+    for (double x : {0., join - 1e-6, join, join + 1e-6, 9.999, 10., 10.001, 39.999, 40., 40.001,
+                     100., 2000., 3000.}) {
+        m.excess = x;
+        const auto e = m.predict(1e-5, bounded);
+        if (x < join - 1e-7)
+            BOOST_REQUIRE(e.status == ParetoStatus::tail);
+        if (x > join + 1e-7)
+            BOOST_REQUIRE(e.status == ParetoStatus::exponential);
+        BOOST_CHECK(e.p > 0 && e.p <= previous);
+        const double expected = x <= join ? .1 * std::pow(1 - x / 40, 20.)
+                                          : floor * std::exp(-(x - join) / (2 - .05 * join));
+        BOOST_CHECK_SMALL(e.p - expected, 1e-15);
+        previous = e.p;
+        const auto g = m.predict(1e-5, unbounded);
+        BOOST_REQUIRE(g.status == (x >= 10 ? ParetoStatus::extended : ParetoStatus::tail));
+        BOOST_CHECK_CLOSE_FRACTION(g.p, .1 * std::pow(1 + x / 20, -10.), 1e-12);
+    }
+    // A real, bounded null fit on each side, queried beyond its support.
+    Vector null;
+    for (int i = 0; i < 20000; ++i) {
+        const double u = (i + .5) / 20000;
+        const double x = (1 - std::pow(2 * std::min(u, 1 - u), .1)) / .1;
+        null.push_back(u < .5 ? -x : x);
+    }
+    for (double z : {-20., 20.}) {
+        auto fit = pareto::model(null, z, .95);
+        BOOST_REQUIRE(fit.status == ParetoStatus::tail);
+        BOOST_REQUIRE(fit.tail.scale + fit.tail.shape * fit.excess < 0);
+        const auto e = fit.predict(.001, bounded), g = fit.predict(.001, unbounded);
+        BOOST_REQUIRE(e.status == ParetoStatus::exponential);
+        BOOST_REQUIRE(g.status == ParetoStatus::extended);
+        BOOST_CHECK(e.p > 0 && e.p < g.p && g.p < .001);
+        pareto::Counts count;
+        count.add(e);
+        count.add(g);
+        BOOST_CHECK_EQUAL(count.fitted, 2U);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(pareto_preserves_a_sequential_p_value) {
@@ -264,7 +312,7 @@ BOOST_AUTO_TEST_CASE(pareto_control_selection_and_fallback) {
     }
     auto right = pareto::model(r.null_statistics, r.statistic, .95).predict(r.p_value, base);
     auto left = pareto::model(r.null_statistics, -r.statistic, .95).predict(r.p_value, base);
-    BOOST_REQUIRE(right.status == ParetoStatus::tail);
+    BOOST_REQUIRE(fitted_tail(right.status));
     BOOST_CHECK_SMALL(right.p - std::exp(-5.), .0002);
     BOOST_CHECK_SMALL(left.p - right.p, 1e-7);
     auto mid = pareto::model(r.null_statistics, 0, .95).predict(r.p_value, base);

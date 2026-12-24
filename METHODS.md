@@ -870,17 +870,33 @@ and check zero and both bounds. Each fitted CDF must lie within
 Inside the thresholds use twice the smaller empirical fraction at or beyond
 the observed score, counting ties in both directions and capping at one.
 Outside, choose the observed side, multiply its fitted scale by the selected
-multiplier and increase its shape by the selected addition, capped at one.
-For excess `x`, adjusted scale `s` and shape `k`, the two-sided estimate is
-`2 (m/n) (1 + k x/s)^(-1/k)`, evaluated with `log1p` and the exponential
-limit at zero shape. The fallback policy applies if either fit fails, the
-observation reaches a finite endpoint before or after adjustment, or the
-estimate is nonfinite or rounds to zero.
+multiplier and add the selected shape increment, capping the result at
+one. Only the adjusted fit determines prediction. For excess `x`,
+adjusted scale `s` and shape `k`, use the two-sided estimate
+`P(x) = 2 (m/n) (1 + k x/s)^(-1/k)`, with the exponential limit at zero.
+
+For a negative adjusted shape, join the fitted curve to an exponential
+where its two-sided probability reaches `f = 2/(n+1)`. This is the
+counting resolution of the `n` draws used for the fit, even if a later
+confirmation used more draws. Write `a = k log((2m/n)/f)` and
+`b = s expm1(a)/k`. For `x >= b` use `f exp(-(x-b)/(s exp(a)))`.
+The local scale is `s + k b`. This is the tangent to log survival
+at the join, so both probability and slope are continuous. It is
+heavier than the bounded extrapolation, and leaves the resolved part
+of the fitted curve unchanged. The true null may differ from either
+model. Monotonicity holds within a given fit. Different pairs can
+have different null distributions.
+
+Evaluate on the log scale and clamp the result between the smallest
+positive normal double and one. The fallback policy applies to an
+unusable fit or invalid input. A zero exceedance count gives a finite
+Monte Carlo resolution floor. It supplies no exact probability or
+confidence bound. Refit control rules after changing the tail policy.
 
 Starting in 1.9.0, calibrated binary tests default to `counted`. This
 changes the fallback for skew-normal staging. Set `pareto_fallback` to
 `native` at training to retain the original probability. An applied rule
-supplies its own policy. Unmarked v1.8.0 rules are binary and native.
+supplies its own policy. Rules trained before 1.9.1 are refused.
 The assignment kind must match the training inputs. The counted policy uses
 `2 (1 + b) / (1 + B)` capped at one for a skew-normal fallback, where b
 is the smaller of the two numbers of draws at or beyond the observed score

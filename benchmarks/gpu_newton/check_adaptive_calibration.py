@@ -20,7 +20,8 @@ import pandas as pd
 from scipy.stats import false_discovery_control
 
 KEY = ["response", "target"]
-FALLBACK = {"fit_fallback", "endpoint_fallback", "probability_fallback"}
+FALLBACK = {"fit_fallback", "probability_fallback"}
+FITTED = ["pareto", "pareto_extended", "exponential", "central_empirical"]
 
 
 def require(ok, reason):
@@ -142,7 +143,7 @@ def check(folder, replay, integrated=None):
             and f.draws.equals(x.draws) and x.p_native.equals(f.p_native)
             and x.pareto_status.equals(f.pareto_status), "confirmation prefix disagreement")
     fail = x.pareto_status.isin(FALLBACK)
-    require((fail | x.pareto_status.isin(["pareto", "central_empirical"])).all(),
+    require((fail | x.pareto_status.isin(FITTED)).all(),
             "unclassified fit")
     out = routes[KEY].assign(draws=a.draws, p_native=a.p_value, pareto_status=x.pareto_status,
                              prefix_native=x.p_native, prefix_p=x.p_value,

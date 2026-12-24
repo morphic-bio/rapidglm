@@ -72,7 +72,7 @@ class FractionalCUDA(unittest.TestCase):
                     rule = self.data.root / (label + ".pareto.json")
                     apply, _ = self.execute(label + "apply", device, pareto_rule=str(rule),
                                             threads=threads, **opts)
-                    self.assertTrue(any(r["pareto_status"] == "pareto" for r in apply))
+                    self.assertTrue(any(r["pareto_status"] in ("pareto", "pareto_extended", "exponential") for r in apply))
                     results.append((train, json.loads(rule.read_text()), apply))
                 self.assertEqual(results[1], results[2])
                 self.assertEqual(results[1], results[3])

@@ -843,7 +843,7 @@ class CLI(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(meta["pareto"]["mode"], "apply")
         self.assertEqual(meta["family_size"], native_log["family_size"])
-        self.assertTrue(any(r["pareto_status"] == "pareto" and
+        self.assertTrue(any(r["pareto_status"] in ("pareto", "pareto_extended", "exponential") and
                             r["p_value"] != r["p_native"] for r in rows))
         for x, y in zip(native, rows):
             self.assertEqual(x["p_value"], y["p_native"])
@@ -994,7 +994,7 @@ class CLI(unittest.TestCase):
             native = run(f"native{strata}", **frac)
             rows = run(f"apply{strata}", pareto_rule=rule, **frac)
             self.assertEqual(rows, run(f"apply{strata}_1", pareto_rule=rule, threads=1, **frac))
-            self.assertTrue(any(r["pareto_status"] == "pareto" for r in rows))
+            self.assertTrue(any(r["pareto_status"] in ("pareto", "pareto_extended", "exponential") for r in rows))
             for x, y in zip(native, rows):
                 self.assertEqual(x["p_value"], y["p_native"])
                 if y["pareto_status"].endswith("_fallback"):

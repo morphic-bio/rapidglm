@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.9.1 (2026-12-24)
+
+- Fix calibrated P values beyond the end of a bounded Pareto fit. Such a pair
+  kept its fallback value, by default the smallest that the draws can count,
+  so a stronger statistic could get a larger P value. The shape is now
+  adjusted first. A tail that is still bounded continues as an exponential
+  from the point where it reaches the resolution of the draws, with the same
+  value and slope there. New `pareto_status` values are `pareto_extended` and
+  `exponential`. `endpoint_fallback` is gone. Some estimates that 1.9.0
+  reported as `pareto` are now larger, where a bounded adjusted tail falls
+  below 2/(n+1) for the n draws fitted. Counted values, `p_native`, the draws
+  and runs without a rule are unchanged.
+- Rules have the schema `rapidglm-pareto-v2`. Rules of earlier versions are
+  refused, because their settings were chosen with the old tails. Train the
+  controls again.
+
 ## 1.9.0 (2026-12-24)
 
 - Share the draws of a target among its pairs on CUDA (`reuse_draws`), for

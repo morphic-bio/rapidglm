@@ -40,8 +40,8 @@ inline ParetoRule read_pareto_rule(const std::string &path) {
                             "pairs_sha1", "tested"})
         require(t.count(key) == 1 && t.get_child(key).empty(),
                 "invalid or missing field in frozen Pareto rule");
-    require(t.get<std::string>("schema") == "rapidglm-pareto-v1" && t.get<long long>("tested") > 0,
-            "expected a frozen rapidglm-pareto-v1 control rule");
+    require(t.get<std::string>("schema") == "rapidglm-pareto-v2" && t.get<long long>("tested") > 0,
+            "expected rapidglm-pareto-v2, retrain controls with this version");
     for (const char *key : {"controls_sha1", "pairs_sha1"}) {
         const auto hash = t.get<std::string>(key);
         require(hash.size() == 40 &&
@@ -50,7 +50,7 @@ inline ParetoRule read_pareto_rule(const std::string &path) {
     }
     ParetoRule rule{t.get<double>("q"), t.get<double>("scale_multiplier"),
                     t.get<double>("shape_addition")};
-    // v1.8.0 stored neither field and only supported binary assignments.
+    // A rule without these fields is binary with the native policy.
     rule.fallback = t.count("pareto_fallback") ? parse_fallback(t) : ParetoFallback::native;
     if (t.count("assignment_kind")) {
         require(t.count("assignment_kind") == 1 && t.get_child("assignment_kind").empty(),
@@ -86,7 +86,7 @@ inline void write_pareto_rule(const std::string &path, const ParetoCalibration &
     const auto winner = training.rule();
     const auto grid = training.grid();
     tiles::write_atomically(path, [&](std::ostream &out) {
-        out << "{\n  \"schema\":\"rapidglm-pareto-v1\",\n  ";
+        out << "{\n  \"schema\":\"rapidglm-pareto-v2\",\n  ";
         rule_fields(out, winner);
         out << ",\n  \"assignment_kind\":\"" << assignment_kind(winner) << "\"";
         out << ",\n  \"pareto_fallback\":\"" << fallback_name(winner) << "\"";

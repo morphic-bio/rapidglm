@@ -2217,7 +2217,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                                 *o.pareto_rule);
                 r.p_value = estimate.p;
                 r.pareto_status = estimate.status;
-                if (estimate.status == ParetoStatus::tail)
+                if (fitted_tail(estimate.status))
                     r.approximation = true;
                 if (estimate.status == ParetoStatus::central ||
                     (o.counted_fallback() && pareto::is_fallback(estimate.status)))

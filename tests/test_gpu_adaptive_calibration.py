@@ -15,7 +15,7 @@ class Calibration(unittest.TestCase):
     execute = test_gpu_adaptive.AdaptiveEmpirical.execute
 
     def rule(self, **changes):
-        rule = dict(schema="rapidglm-pareto-v1", q=.99, scale_multiplier=1,
+        rule = dict(schema="rapidglm-pareto-v2", q=.99, scale_multiplier=1,
                     shape_addition=.05, controls_sha1="0"*40, pairs_sha1="0"*40,
                     assignment_kind="binary", tested=10, pareto_fallback="counted",
                     learned_draws=199999)
@@ -109,8 +109,19 @@ class Calibration(unittest.TestCase):
         for key in ("budgets", "screen"):
             cfg.pop(key)
         self.cfg = cfg
+        # Four large counts among the cells of T1 leave a tail that cannot be fitted.
+        cells, sparse = fixture["cells"], fixture["genes"]
+        treated = [c for c in range(cells) if c % 6 == 2 and (c // 6) % 3 != 0]
+        extra = {c: 1 for c in range(cells) if c % 3 == 0 or (c in treated and c % 4 == 0)}
+        extra.update({c: 20 for c in treated[:4]})
+        counts = fixture["counts"] + [(sparse, c, v) for c, v in extra.items()]
+        cfg["responses"] = self.data.file(
+            "sparse.mtx", "%%MatrixMarket matrix coordinate integer general\n"
+            f"{sparse + 1} {cells} {len(counts)}\n" +
+            "".join(f"{g + 1} {c + 1} {v}\n" for g, c, v in counts))
         folds = self.data.file("folds.tsv", "target\tfold\nT0\t1\nT1\t2\nT2\t1\nT3\t2\n")
-        panel = self.data.pairs_file("panel.tsv", [p for p in fixture["pairs"] if p[1] != "NT"])
+        panel = self.data.pairs_file("panel.tsv", [p for p in fixture["pairs"] if p[1] != "NT"] +
+                                     [(sparse, "T1", "discovery")])
         train, _ = self.execute("train", pairs=panel, pareto_controls=folds, seed=43,
                                 budgets=[499, 199999], screen=.02, effect_fits="none")
         rule = self.data.root / "train.pareto.json"
@@ -125,14 +136,23 @@ class Calibration(unittest.TestCase):
             with (self.data.root / (name + ".held.tsv")).open() as f:
                 held = list(csv.DictReader(f, delimiter="\t"))
             self.assertEqual({(r["response"], r["target"]): r["p_native"] for r in held}, expected)
-            self.assertEqual(len(held), 19)
-            self.assertEqual(sum(r["pareto_status"].endswith("_fallback") for r in held), 4)
+            self.assertEqual(len(held), 20)
+            status = {(int(r["response"]), r["target"]): r["pareto_status"] for r in held}
+            self.assertEqual({k for k, v in status.items() if v.endswith("_fallback")},
+                             {(sparse, "T1"), (4, "T2")})
+            # No draw reached these three, and each still has an estimate from its tail.
+            beyond = {(1, "T0"), (1, "T1"), (2, "T1")}
+            self.assertTrue(beyond <= {k for k, v in status.items() if v == "pareto_extended"})
             for row in held:
                 if row["pareto_status"].endswith("_fallback"):
                     self.assertEqual(row["confirmation_draws"], "999999")
+                    self.assertEqual(row["p_value"], row["p_native"])
                     self.assertEqual(row["adaptive_p"], row["confirmation_p"])
-                    self.assertEqual(float(row["adaptive_p"]), 2e-6)
+                    self.assertLess(float(row["adaptive_p"]), 1e-4)
+                elif (int(row["response"]), row["target"]) in beyond:
                     self.assertEqual(float(row["p_native"]), 1e-5)
+                    self.assertGreater(float(row["p_value"]), 1e-5)
+                    self.assertEqual(row["adaptive_p"], row["p_value"])
                 else:
                     self.assertEqual(row["confirmation_draws"], row["draws"])
                     self.assertEqual(row["adaptive_p"], row["p_value"])

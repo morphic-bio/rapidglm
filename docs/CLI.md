@@ -596,8 +596,9 @@ In a working high-MOI configuration, set these fields for `controls.json`.
 Run `rapidglm sceptre controls.json` once without tiling or a target grid.
 The results table retains the native p-values. The additional
 The rule and run record report `learned_draws`, the common number of
-null scores used for fitting. Zero means mixed or unknown depth. Older
-rules without this field still work for ordinary application.
+null scores used for fitting. Zero means mixed or unknown depth. Such a
+rule works for ordinary application but not for adaptive confirmation. Rules
+trained before 1.9.1 are refused in both cases.
 
 `controls.pareto.json` contains the selected settings, input hashes, counts
 and losses for the grid, and a leave-one-fold-out report. Fitting requires
@@ -631,14 +632,26 @@ selection. The `pareto_status` column records the source of the result.
 | --- | --- |
 | `native` | Pair skipped or outside the selection rule |
 | `pareto` | Generalized Pareto extrapolation |
+| `pareto_extended` | Adjusted Pareto estimate beyond the end of the unadjusted fit |
+| `exponential` | Zero adjusted shape, or exponential continuation of a bounded tail |
 | `central_empirical` | Observed statistic between the two thresholds |
 | `fit_fallback` | Too few exceedances or an unusable tail fit |
-| `endpoint_fallback` | Statistic at or beyond a finite endpoint |
-| `probability_fallback` | Nonfinite or underflowed probability |
+| `probability_fallback` | Invalid scale, excess or probability |
+
+From 1.9.1 a statistic beyond the end of a bounded fit gets an estimate. In
+1.9.0 it kept its fallback value, by default the counted one, with the status
+`endpoint_fallback`. A bounded fit now continues exponentially below the
+resolution of the draws that it was fitted to, matching the value and slope
+at the join ([METHODS.md](../METHODS.md#optional-pareto-tails)). There the
+estimate is larger than the bounded curve that 1.9.0 followed. An estimate
+too small for a double is reported as the smallest positive normal double.
+Rules now carry the schema `rapidglm-pareto-v2`. The settings of earlier rules
+were chosen with the old tails, so those rules are refused. Train the controls
+again and use a fresh checkpoint directory.
 
 Starting in 1.9.0, training uses `pareto_fallback: "counted"` by default.
 Application inherits the frozen policy when this option is omitted.
-The policy covers all three fallback statuses above. It leaves usable tails,
+The policy covers both fallback statuses above. It leaves usable tails,
 central estimates and pairs outside the selection rule unchanged.
 
 | Value | Meaning |
@@ -648,8 +661,8 @@ central estimates and pairs outside the selection rule unchanged.
 
 Both policies keep the original value in `p_native`. The rule file and run
 record store the policy and `assignment_kind` (binary or fractional).
-A missing policy means native, and a missing assignment kind means binary
-for v1.8.0 compatibility. An explicit policy mismatch or assignment kind
+A missing policy means native, and a missing assignment kind means binary.
+An explicit policy mismatch or assignment kind
 mismatch fails. Refit unmarked experimental fractional rules. Copy both
 fields when extracting a fold rule. Uncalibrated tests are unchanged.
 
