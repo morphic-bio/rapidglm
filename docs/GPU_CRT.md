@@ -145,6 +145,12 @@ and the environment of the previous section.
 - For the same draws on both devices, name the same sampler. The fused kernel
   adds the cells of a draw in another order, so fitted p-values can differ in
   their last digits.
+- `RAPIDGLM_GPU_ASSIGNMENT=binomial` also fits the assignment model on the
+  device. Its rounding can change a few draws of a target, and then the p-values
+  of that target differ by more. In the whole Gasperini test set this affected
+  298 of 27,249,180 tested pairs, from two targets, by up to 0.3%. No call
+  changed. With the variable unset, these pairs agreed with the CPU to a
+  relative 1e-12.
 
 ## Memory
 
