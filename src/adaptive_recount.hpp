@@ -57,9 +57,9 @@ inline HeldOut recount_controls(const Matrix &design, const CountMatrix &counts,
         Vector result;
         for (const auto &r : run.tests) {
             const auto &pair = pairs[result.size()];
-            require(r.response == pair.response && r.target == pair.target &&
-                        r.kind == pair.kind && r.status == "ok" && r.draws == budget &&
-                        !r.approximation && std::isfinite(r.p_value),
+            require(r.response == pair.response && r.target == pair.target && r.kind == pair.kind &&
+                        r.status == "ok" && r.draws == budget && !r.approximation &&
+                        std::isfinite(r.p_value),
                     "invalid held-out control recount");
             result.push_back(r.p_value);
         }

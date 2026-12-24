@@ -40,8 +40,18 @@ Peak memory fell from 301.9 GiB to 38.8 GiB, a **7.8-fold reduction**.
 
 ## CUDA in RapidGLM 1.9.0
 
-The 1.9.0 candidate supports seven design columns and optional counted
-Pareto calibration for binary adaptive confirmation. The [adaptive guide](docs/GPU_ADAPTIVE.md#optional-calibrated-confirmation) describes the training budget, held-out checks and CPU fallback.
+- **Shared draws.** The pairs of a target can share their draws on the GPU, as
+  on the CPU. With `fit_check="ks"` this follows
+  [SCEPTRE's scheme](docs/GPU_CRT.md#shared-draws-and-the-ks-check) from the CLI,
+  C, Python and R.
+- **Calibrated adaptive screens.** Binary adaptive confirmation accepts a counted
+  Pareto calibration. The [adaptive guide](docs/GPU_ADAPTIVE.md#optional-calibrated-confirmation)
+  describes the training budget, held-out checks and CPU fallback.
+- **Seven design columns** for the conditional randomization test and the
+  assignment fits.
+- **Fractional guide assignments** in the [CLI and C++](docs/GPU_CRT.md#fractional-assignments),
+  on the CPU and the GPU. Their calibration on real data is
+  [not established](METHODS.md#fractional-assignments).
 
 Choose the standard Linux x86_64 archive for CPU use. The separate
 `linux-x86_64-cuda12` archive adds CUDA support to `bin/rapidglm` and

@@ -69,9 +69,9 @@ struct AdaptiveControls {
     std::size_t excluded = 0;
 
     // Validate the entire frozen panel before allocating any discovery blocks.
-    void prepare(const Matrix &design, const CountMatrix &counts,
-               const SparseCSC &assignments, const std::vector<Guide> &guides, const CellQC &qc,
-               SceptreOptions o, std::uint64_t confirmation_seed) {
+    void prepare(const Matrix &design, const CountMatrix &counts, const SparseCSC &assignments,
+                 const std::vector<Guide> &guides, const CellQC &qc, SceptreOptions o,
+                 std::uint64_t confirmation_seed) {
         o.effect_fits = EffectFits::none;
         o.resampling.seed = confirmation_seed;
         o.resampling.confirm = 0;
