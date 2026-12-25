@@ -216,16 +216,6 @@ if(RAPIDGLM_GPU_NEWTON)
     target_include_directories(rapidglm_cli PRIVATE benchmarks/gpu_newton)
     target_link_libraries(rapidglm_cli PRIVATE rapidglm_cuda_newton)
   endif()
-  if(RAPIDGLM_CUDA_TRIAL)
-    # Standalone paper benchmark with independent screening and confirmation.
-    add_executable(rapidglm_gpu_adaptive EXCLUDE_FROM_ALL src/main.cpp src/gpu_trial.cpp
-                   src/gpu_fit.cpp benchmarks/gpu_newton/solver.cu)
-    set_target_properties(rapidglm_gpu_adaptive PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
-    target_compile_definitions(rapidglm_gpu_adaptive PRIVATE RAPIDGLM_CUDA_TRIAL RAPIDGLM_GPU_FITS
-                               RAPIDGLM_ADAPTIVE_BENCHMARK RAPIDGLM_GPU_ADAPTIVE)
-    target_include_directories(rapidglm_gpu_adaptive PRIVATE src benchmarks/gpu_newton)
-    target_link_libraries(rapidglm_gpu_adaptive PRIVATE rapidglm rapidglm_trial_cuda)
-  endif()
   # Standalone experimental bulk CLI, separate from the installed CLI.
   add_executable(rapidglm_gpu_de EXCLUDE_FROM_ALL src/main.cpp benchmarks/gpu_newton/de.cu
                  benchmarks/gpu_newton/dispersion.cu)

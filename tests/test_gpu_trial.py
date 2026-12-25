@@ -6,6 +6,7 @@ import subprocess
 import unittest
 
 import test_cli
+from test_gpu_fits import HOST_FITS
 
 
 class Trial(unittest.TestCase):
@@ -19,7 +20,7 @@ class Trial(unittest.TestCase):
             env = dict(os.environ, OPENBLAS_NUM_THREADS="1")
             env.pop("RAPIDGLM_GPU", None)
             env.pop("RAPIDGLM_GPU_CRT", None)
-            env.pop("RAPIDGLM_GPU_FIT", None)
+            env.update(HOST_FITS)
             env.pop("RAPIDGLM_GPU_CRT_COUNTS", None)
             if device:
                 env["RAPIDGLM_GPU"] = mode
@@ -204,8 +205,7 @@ class Trial(unittest.TestCase):
         pairs = [(g, "T0", "discovery") for g in (0, 1, 2)] + [(0, "T1", "discovery")]
         cfg.update(pairs=self.data.pairs_file("repeated.tsv", pairs), threads=3,
                    crt_draw="alias_philox", budgets=[499], screen=0.02)
-        env = dict(os.environ, OPENBLAS_NUM_THREADS="1", RAPIDGLM_GPU="crt")
-        env.pop("RAPIDGLM_GPU_FIT", None)
+        env = dict(os.environ, OPENBLAS_NUM_THREADS="1", RAPIDGLM_GPU="crt", **HOST_FITS)
         env.pop("RAPIDGLM_GPU_CRT", None)
         reference = None
         for label, host_mb, gpu_mb in (("cached", 1, "1"), ("stream", 1, "0"),

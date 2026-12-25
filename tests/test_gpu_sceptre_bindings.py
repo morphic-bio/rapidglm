@@ -49,6 +49,53 @@ class CudaBindings(unittest.TestCase):
                 self.assertEqual(grid.attrs["gpu_draws"], frame.attrs["gpu_draws"])
                 self.assertEqual(tally.passing.sum(), len(rows) - 1)
 
+    def test_effects_of_discoveries(self):
+        opts = dict(crt_draw="alias_philox", approximation="no_approximation",
+                    budgets=[499, 4999])
+        self.options["effect_fits"] = "significant"
+        cpu = self.run_screen("cpu", **opts)
+        found = int(cpu.log2fc.notna().sum())
+        self.assertGreater(found, 0)
+        self.assertEqual((cpu.attrs["gpu_effect_fits"], cpu.attrs["cpu_effect_fits"]), (0, found))
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("RAPIDGLM_GPU")}
+        with patch.dict(os.environ, clean, clear=True):
+            gpu = self.run_screen("cuda", **opts)
+            self.assertEqual((gpu.attrs["gpu_effect_fits"], gpu.attrs["cpu_effect_fits"]),
+                             (found, 0))
+            self.assertGreater(gpu.attrs["gpu_assignment_attempts"], 0)
+            self.assertGreater(gpu.attrs["gpu_null_attempts"], 0)
+            pd.testing.assert_frame_equal(cpu, gpu, rtol=1e-9, atol=1e-10)
+            with patch.dict(os.environ, RAPIDGLM_GPU_FIT="cpu", RAPIDGLM_GPU_ASSIGNMENT="cpu"):
+                host = self.run_screen("cuda", **opts)
+            self.assertEqual((host.attrs["gpu_effect_fits"], host.attrs["cpu_effect_fits"]),
+                             (0, found))
+            self.assertEqual(host.attrs["gpu_assignment_attempts"], 0)
+            self.assertEqual(host.attrs["gpu_null_attempts"], 0)
+            pd.testing.assert_frame_equal(cpu, host, rtol=1e-9, atol=1e-10)
+
+    def test_qtl_with_sceptre_settings_in_the_environment(self):
+        rng = np.random.default_rng(11)
+        n = 300
+        genotypes = rng.binomial(2, 0.3, size=(n, 20)).astype(float)
+        counts = rng.negative_binomial(3, 0.3, size=(n, 2)).astype(float)
+        genes = pd.DataFrame(dict(chrom="1", start=[1000, 2000], end=[1001, 2001], id=["a", "b"]))
+        variants = pd.DataFrame(dict(chrom="1", position=np.arange(1, 21),
+                                     id=[f"v{i}" for i in range(20)]))
+
+        def run(device):
+            return rapidglm.qtl(counts, genes, genotypes, variants, permutations=50, device=device)
+
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("RAPIDGLM_GPU")}
+        with patch.dict(os.environ, clean, clear=True):
+            expected = run("cuda")
+            self.assertEqual(expected.attrs["device_used"], "cuda")
+            with patch.dict(os.environ, RAPIDGLM_GPU_FIT="compact",
+                            RAPIDGLM_GPU_ASSIGNMENT="binomial"):
+                pd.testing.assert_frame_equal(run("cuda"), expected)
+            with patch.dict(os.environ, RAPIDGLM_GPU_FIT="fast"):
+                with self.assertRaisesRegex(ValueError, "RAPIDGLM_GPU_FIT"):
+                    run("cuda")
+
     def test_alternating_projection_widths(self):
         # Reuse the same shared library and sampler across both tile layouts.
         n = len(self.inputs[0])

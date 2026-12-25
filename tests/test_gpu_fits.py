@@ -9,6 +9,11 @@ import unittest
 
 import test_cli
 
+# GPU fits are the default with RAPIDGLM_GPU. Tests that compare the CPU's and
+# the GPU's bytes keep the fits on the host: their GPU values differ in the last
+# digits, and GPU assignment fits can change a few draws.
+HOST_FITS = dict(RAPIDGLM_GPU_FIT="cpu", RAPIDGLM_GPU_ASSIGNMENT="cpu")
+
 
 class ApplicationFits(unittest.TestCase):
     def setUp(self):
@@ -36,8 +41,9 @@ class ApplicationFits(unittest.TestCase):
             env["RAPIDGLM_GPU_ALIAS_CACHE_MB"] = alias_cache
         if hazard_cache is not None:
             env["RAPIDGLM_GPU_HAZARD_CACHE_MB"] = hazard_cache
-        if assignment:
-            env["RAPIDGLM_GPU_ASSIGNMENT"] = "binomial"
+        # GPU fits are the default with RAPIDGLM_GPU, so ask for CPU assignments.
+        if mode:
+            env["RAPIDGLM_GPU_ASSIGNMENT"] = "binomial" if assignment else "cpu"
         if crt:
             env["RAPIDGLM_GPU_CRT"] = crt
         if mode:
@@ -76,7 +82,7 @@ class ApplicationFits(unittest.TestCase):
     def test_fit_selection_requires_matching_screen(self):
         cases = [("", "generic", "needs RAPIDGLM_GPU"),
                  ("nb", "compact", "compact (CRT only)"),
-                 ("nb", "unknown", "expects generic")]
+                 ("nb", "unknown", "expects cpu, generic")]
         for screen, mode, message in cases:
             with self.subTest(screen=screen, mode=mode):
                 env = dict(os.environ, RAPIDGLM_GPU=screen, RAPIDGLM_GPU_FIT=mode,

@@ -985,7 +985,8 @@ def sceptre(design, responses, assignments, guides, pairs, moi="low", control_gr
     pair that does not converge is fitted cold. "cold": every pair fitted from
     scratch, as before 1.6.0. Both give the same nulls to the convergence
     tolerance. ``attrs`` holds null_start_used, null_refined and
-    null_cold_refits.
+    null_cold_refits, and gpu_effect_fits and cpu_effect_fits, the effects of
+    discoveries fitted on each device.
 
     batch_scoring: CRT with complement controls (high MOI): score each
     response's pairs together, all their draws of a stage in one pass over the

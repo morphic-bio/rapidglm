@@ -386,6 +386,14 @@ with `prior_m`, `prior_r` and a distinct `confirmation_seed`. This also enables
 additional Gasperini Tier 2 stops. Set `gpu_large_batch: false` for
 [smaller batches](GPU_ADAPTIVE.md#batch-size), with the same results.
 
+**GPU fits.** With `RAPIDGLM_GPU=crt` the guide assignment models, the response
+null models and the effects of the discoveries are fitted on the GPU, and with
+`RAPIDGLM_GPU=nb` (QTL) the null models of the permutations. Set
+`RAPIDGLM_GPU_ASSIGNMENT=cpu` or `RAPIDGLM_GPU_FIT=cpu` to use the CPU. The
+run record counts effect fits in `effects_fitted`. See
+[model fits on the GPU](GPU_CRT.md#model-fits-on-the-gpu) for what each
+supports and for [cards with little memory](GPU_CRT.md#a-card-with-little-memory).
+
 Parameters: `moi` (`low`/`high`), `control_group` (`nt_cells`/`complement`),
 `resampling_mechanism` (`permutations`/`crt`), `integration`
 (`union`/`singleton`/`bonferroni`), `side` (`left`/`right`/`both`),

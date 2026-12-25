@@ -171,6 +171,14 @@ one by one and take precedence. C, Python and R calls use the larger batches
 too and read the same variables. `gpu_trial` in `.run.json` records the limits
 used.
 
+## Model fits and effects
+
+The guide assignment models, the response null models and the effects of the
+discoveries are fitted on the GPU. See
+[model fits on the GPU](GPU_CRT.md#model-fits-on-the-gpu) for the switches that
+select the CPU and the models that need it. Targets are grouped automatically
+on a [card with little memory](GPU_CRT.md#a-card-with-little-memory).
+
 ## Direct Bernoulli draws for common targets
 
 Adaptive mode enables `gpu_direct`. This can also be selected alone on
@@ -193,8 +201,9 @@ Check `gpu_trial.mode` for `cpu` and `gpu_trial.fallback` for
 records the request. For testing, `RAPIDGLM_GPU_WORKSPACE_MB` caps
 the free memory used in the estimate. Setting it to zero selects the
 CPU. The separate alias-cache limit controls table streaming. The
-memory check cannot reserve the device. Allocation failures after
-the check still stop the run.
+memory check cannot reserve the device. An allocation failure in the model
+or effect fits moves them to smaller batches or the CPU. One elsewhere after
+the check still stops the run.
 
 Counted p-values use the same inclusive tails on both devices. The GPU
 accumulates scores in parallel and revisits near ties in cell order.
@@ -202,5 +211,4 @@ Small rounding differences in individual scores can propagate through
 a Pareto fit on either fixed or adaptive runs.
 
 The [Gasperini benchmark](../benchmarks/gpu_newton/adaptive_projection/README.md)
-also provides study-specific GPU effect fits and restart support.
-The general CLI uses the ordinary effect estimator.
+is a whole-screen example of this mode.

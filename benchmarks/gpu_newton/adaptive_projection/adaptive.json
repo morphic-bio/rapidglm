@@ -13,6 +13,7 @@
   "reuse_draws": false,
   "batch_scoring": true,
   "crt_draw": "alias_philox",
+  "adaptive_empirical": true,
   "confirmation_seed": 2026121701,
   "approximation": "no_approximation",
   "confirm_draws": 0,
@@ -26,7 +27,6 @@
   "alpha": 0.1,
   "prior_m": 27244188,
   "prior_r": 3814,
-  "resume_blocks": 0,
   "block_width": "auto",
   "block_cache": "blocks",
   "output": "adaptive"

@@ -92,15 +92,21 @@ is outside this API.
   seven design columns including the intercept and one million input cells.
   Select the first visible device with `CUDA_VISIBLE_DEVICES` before startup.
   The current device must be logical device 0.
-- The binding configures compact NB null fits and binomial guide assignment
-  fits. The host handles exceptional fits, dense targets that require direct
-  sampling, multiple testing, effect fits and result conversion. The
-  [automatic memory policy](GPU_CRT.md#memory) groups tables when necessary.
+- A CUDA call fits the guide assignment models, the response null models and
+  the effects of the discoveries on the GPU. `RAPIDGLM_GPU_ASSIGNMENT=cpu` and
+  `RAPIDGLM_GPU_FIT=cpu` move them to the CPU. See
+  [model fits on the GPU](GPU_CRT.md#model-fits-on-the-gpu).
+- The host handles exceptional fits, dense targets that require direct
+  sampling, multiple testing and result conversion. The
+  [automatic memory policy](GPU_CRT.md#memory) groups tables when necessary,
+  so a [card with little memory](GPU_CRT.md#a-card-with-little-memory) needs no
+  settings.
 - `device_used` identifies the selected backend. Check `gpu_draws` and
   `gpu_counted_pairs` for actual GPU work. Fitted tails can use GPU scoring
   without device counting. Other per-call fields include `gpu_batches`,
   `gpu_cache_passes`, `gpu_largest_cache_bytes`, and the attempt and CPU retry
-  counts for GPU null and assignment fits.
+  counts for GPU null and assignment fits. `gpu_effect_fits` and
+  `cpu_effect_fits` count the effects of the discoveries by device.
 - Within one process, a CUDA screen has exclusive access to the application
   backend shared by SCEPTRE, QTL and bulk DE. CPU calls can run together.
   The library retains compiled kernels by

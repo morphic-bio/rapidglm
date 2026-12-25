@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iosfwd>
 #include <utility>
 #include <vector>
@@ -53,6 +54,29 @@ void clear_fits() noexcept;
 enum class FitMode { cpu, generic, specialized, compact };
 extern FitMode fit_mode;
 extern bool binomial_assignments;
+// Sets both from RAPIDGLM_GPU_FIT and RAPIDGLM_GPU_ASSIGNMENT for the current
+// mode. Unset: the GPU fits (compact CRT nulls and binomial assignment fits, or
+// specialized QTL nulls). The value cpu selects the CPU. A library caller's
+// environment can hold the settings of both kinds of call: shared_environment
+// ignores a value that applies only to the other one.
+void configure_fits(bool shared_environment = false);
+// Effect fits on the GPU: the model of the tested indicator added to x. They are
+// on whenever GPU null fits are.
+bool effects_allowed(const Matrix &x, const FitOptions &o);
+struct Effect {
+    // Natural-log coefficient of the indicator; NaN: fit this pair on the CPU.
+    double estimate = nan, standard_error = nan;
+};
+// Writes a pair's cells, one word each: the count, with the indicator in the top
+// bit. False if a count does not fit. Called from several threads.
+using EffectCells = std::function<bool(std::size_t pair, std::uint32_t *cells)>;
+// starts holds each pair's null fit. A pair without a usable one, a fit that does
+// not converge and pairs left when device memory runs out come back as NaN.
+std::vector<Effect> fit_effects(const Matrix &x, const FitOptions &o,
+                                const std::vector<const FitResult *> &starts,
+                                const EffectCells &cells, int threads);
+// Frees the device memory of the null fits.
+void release_fits() noexcept;
 bool assignments_allowed(const Matrix &x, const FitOptions &o);
 std::vector<Vector> fit_assignments(const Matrix &x, const Vector &xy);
 bool fit_allowed(const Matrix &x, const FitOptions &o);

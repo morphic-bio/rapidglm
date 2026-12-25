@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.9.3
+
+- Fit the effects (`log2fc`, `log2fc_se`) of `sceptre` discoveries on the GPU
+  in batches, in the CLI, C, Python and R. Before, only a separate benchmark
+  program did so, for one screen. That program is removed. Estimates and
+  standard errors agree with the CPU's to a relative 1e-9. Unsupported models
+  and pairs that do not converge use the CPU. See
+  [model fits on the GPU](docs/GPU_CRT.md#model-fits-on-the-gpu).
+- With `RAPIDGLM_GPU=crt` the guide assignment, null and effect fits now run on
+  the GPU by default, and with `RAPIDGLM_GPU=nb` the QTL null fits.
+  `RAPIDGLM_GPU_ASSIGNMENT=cpu` and `RAPIDGLM_GPU_FIT=cpu` select the CPU.
+  GPU assignment fits can change a few draws of a target, and GPU null fits the
+  last digits of QTL results. C, Python and R calls now read these two
+  variables. They ignore a value that applies only to the other kind of call.
+- The run record has `effects_fitted`, and the `sceptre` table of the C API has
+  `gpu_effect_fits` and `cpu_effect_fits`.
+- If device memory cannot be allocated, null, assignment and effect fits use
+  smaller batches or the CPU.
+- `resume_blocks` of the benchmark program is gone. An adaptive screen starts
+  from the beginning.
+
 ## 1.9.2 (2026-12-25)
 
 - Use larger GPU batches for `sceptre` on CUDA by default: up to 64 targets

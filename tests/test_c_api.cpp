@@ -452,7 +452,9 @@ void check_sceptre_table(const rapidglm_table *t, const SceptreResult &r) {
                      "gpu_largest_cache_bytes", "gpu_null_attempts", "gpu_null_retries",
                      "gpu_assignment_attempts", "gpu_assignment_retries"})
         BOOST_TEST(scalar(key) == 0.0);
-    BOOST_TEST(rapidglm_table_scalars(t) == 29u);
+    BOOST_TEST(scalar("gpu_effect_fits") == 0.0);
+    BOOST_TEST(scalar("cpu_effect_fits") == static_cast<double>(r.effects_on_cpu));
+    BOOST_TEST(rapidglm_table_scalars(t) == 31u);
     BOOST_TEST(scalar("division_mode") == rapidglm_division_mode());
 }
 } // namespace

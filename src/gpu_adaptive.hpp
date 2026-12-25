@@ -91,16 +91,12 @@ void validate_plan(const Config &config, const std::string &prefix, const Sceptr
     require(planning_n <= UINT32_MAX && planning_n >= planning_r && planning_r > 0 && o.alpha > 0 &&
                 o.alpha <= 0.5 && o.resampling.seed != confirm_seed,
             "invalid plan");
-#ifndef RAPIDGLM_ADAPTIVE_BENCHMARK
     auto cache = config.template get<std::string>("block_cache", "");
     if (cache.empty())
         cache = prefix + ".blocks";
     require(!std::filesystem::exists(cache) ||
                 (std::filesystem::is_directory(cache) && std::filesystem::is_empty(cache)),
             "adaptive_empirical requires an empty block_cache");
-#else
-    (void)prefix;
-#endif
 }
 template <class Config>
 SceptreResult run(const Config &config, const std::string &prefix, const Matrix &design,
@@ -193,16 +189,14 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
     }
     require(list.eof() && !rows.empty(), "adaptive_empirical incomplete pair input");
     auto checkpoint = config.template get<std::string>("block_cache", "");
-    const std::size_t resume = config.template get<std::size_t>("resume_blocks", 0);
-#ifndef RAPIDGLM_ADAPTIVE_BENCHMARK
-    require(!resume, "adaptive_empirical requires a fresh screen");
+    require(!config.template get<std::size_t>("resume_blocks", 0),
+            "adaptive_empirical requires a fresh screen");
     if (checkpoint.empty())
         checkpoint = prefix + ".blocks";
     require(
         std::filesystem::create_directory(checkpoint) ||
             (std::filesystem::is_directory(checkpoint) && std::filesystem::is_empty(checkpoint)),
         "adaptive_empirical requires an empty block_cache");
-#endif
     require(!checkpoint.empty() && std::filesystem::is_directory(checkpoint),
             "block_cache must be an existing directory");
     const auto setting = config.template get<std::string>("block_width", "auto");
@@ -212,13 +206,6 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
         auto number = std::from_chars(setting.data(), end, width);
         require(number.ec == std::errc{} && number.ptr == end && width,
                 "block_width expects auto or a positive integer");
-    } else if (resume) {
-        // The regular block reader checks both seeds, budget, width, ID and row count.
-        std::ifstream in(checkpoint + "/block-0.dat", std::ios::binary);
-        std::uint64_t header[7]{};
-        in.read(reinterpret_cast<char *>(header), sizeof(header));
-        require(in && header[3] > 0, "cannot recover saved block_width");
-        width = header[3];
     } else if (gpu_trial::cpu_reason) {
         width = names.size();
     } else {
@@ -259,7 +246,6 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
     std::size_t m = 0, fits = 0, failed = 0, cached = 0;
     std::ofstream failures(prefix + ".failed.tsv");
     failures << "index\tresponse\ttarget\tstatus\n";
-    require(resume <= blocks.size(), "invalid checkpoint setting");
     std::uint64_t draws = 0;
     std::cerr << "INIT " << rows.size() << " targets " << names.size() << " blocks "
               << blocks.size() << " t0 " << t0 << " budget " << budget << " seconds " << elapsed()
@@ -267,32 +253,6 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
     for (std::size_t j = 0; j < blocks.size(); ++j) {
         const auto &idx = blocks[j];
         const std::string file = checkpoint + "/block-" + std::to_string(j) + ".dat";
-        if (j < resume) {
-            std::ifstream in(file, std::ios::binary);
-            std::uint64_t header[7]{};
-            in.read(reinterpret_cast<char *>(header), sizeof(header));
-            require(in && header[0] == o.resampling.seed && header[1] == confirm_seed &&
-                        header[2] == budget && header[3] == width && header[4] == j &&
-                        header[5] == idx.size(),
-                    "mismatched block");
-            fits += header[6];
-            std::vector<Info> cache(idx.size());
-            in.read(reinterpret_cast<char *>(cache.data()), idx.size() * sizeof(Info));
-            require(in && in.peek() == EOF, "bad saved block");
-            for (std::size_t l = 0; l < idx.size(); ++l) {
-                auto i = idx[l];
-                meta[i] = cache[l];
-                if (meta[i].n) {
-                    ++m;
-                    draws += meta[i].n;
-                    if (meta[i].n == budget)
-                        live.push_back(i);
-                }
-            }
-            std::cerr << "RESUMED " << j + 1 << " n " << m << " draws " << draws << " elapsed "
-                      << elapsed() << std::endl;
-            continue;
-        }
         std::vector<Pair> panel;
         panel.reserve(idx.size());
         for (auto i : idx)
@@ -313,9 +273,6 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
                     continue;
                 // Match ordinary SCEPTRE. Fits that failed after QC stay in
                 // the BH family with no p-value and cannot be promoted.
-#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
-                throw std::runtime_error("invalid benchmark pilot " + r.status);
-#endif
                 require(r.status != "not_run" && !std::isfinite(r.p_value),
                         "unexpected adaptive pilot status");
                 ++failed;

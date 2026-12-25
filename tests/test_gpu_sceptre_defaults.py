@@ -44,7 +44,8 @@ class SceptreDefaults(unittest.TestCase):
         self.assertEqual(record["gpu_trial"]["device_counted_pairs"], len(rows))
         self.assertTrue(any(r["draws"] == "4999999" for r in rows))
         self.assertTrue(all(r["approximation"] == "0" for r in rows))
-        short, _ = self.evaluate("short", budgets=[499, 4999])
+        with patch.dict(os.environ, test_gpu_fits.HOST_FITS):
+            short, _ = self.evaluate("short", budgets=[499, 4999])
         with patch.dict(os.environ, RAPIDGLM_GPU=""):
             proc, cpu, _ = self.data.sceptre_run("cpu", self.config,
                 approximation="no_approximation", budgets=[499, 4999])

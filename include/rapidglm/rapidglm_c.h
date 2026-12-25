@@ -332,7 +332,9 @@ void rapidglm_sceptre_options_init(rapidglm_sceptre_options *options, int high_m
  * (null models fitted), crt_draw_used (the RAPIDGLM_CRT_* sampler used),
  * null_start_used (the RAPIDGLM_NULL_START_* used), null_refined (pair nulls
  * refined from the response's reference), null_cold_refits (pairs fitted cold
- * because refining did not converge) and,
+ * because refining did not converge),
+ * gpu_effect_fits and cpu_effect_fits (effects of discoveries fitted on each
+ * device after the adjustment) and,
  * for <kind> in discovery, negative and positive, pairs_listed_<kind>,
  * pairs_passing_qc_<kind> and family_size_<kind> (the size of the adjustment
  * family). */

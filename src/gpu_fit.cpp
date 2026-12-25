@@ -1,10 +1,15 @@
 // Bridge between the batched CUDA solver and application scoring.
 // Both modes retain the CPU's exceptional and boundary fit paths.
+#include "crt_memory.hpp"
 #include "solver.hpp"
 #include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <ostream>
 #include <rapidglm/gpu_trial.hpp>
+#include <rapidglm/sparse.hpp>
 
 namespace rapidglm::gpu_trial {
 FitMode fit_mode = FitMode::cpu;
@@ -32,6 +37,141 @@ void clear_fits() noexcept {
     assignment_batches = assignment_attempts = assignment_retries = assignment_evaluations = 0;
 }
 #endif
+
+void release_fits() noexcept {
+    std::lock_guard<std::mutex> lock(workspace.mutex);
+    workspace.solver.reset();
+}
+
+void configure_fits(bool shared_environment) {
+    fit_mode = mode == Mode::crt  ? FitMode::compact
+               : mode == Mode::nb ? FitMode::specialized
+                                  : FitMode::cpu;
+    binomial_assignments = mode == Mode::crt;
+    if (const char *fits = std::getenv("RAPIDGLM_GPU_FIT"); fits && *fits) {
+        const std::string value = fits;
+        require(value == "cpu" || mode == Mode::nb || mode == Mode::crt,
+                "RAPIDGLM_GPU_FIT needs RAPIDGLM_GPU=nb or crt");
+        if (value == "cpu")
+            fit_mode = FitMode::cpu;
+        else if (value == "specialized")
+            fit_mode = FitMode::specialized;
+        else if (value == "generic")
+            fit_mode = FitMode::generic;
+        else if (value == "compact" && mode == Mode::crt)
+            fit_mode = FitMode::compact;
+        else if (value != "compact" || !shared_environment)
+            throw std::invalid_argument(
+                "RAPIDGLM_GPU_FIT expects cpu, generic, specialized or compact (CRT only)");
+    }
+    if (const char *a = std::getenv("RAPIDGLM_GPU_ASSIGNMENT"); a && *a) {
+        const std::string value = a;
+        require(value == "cpu" ||
+                    (value == "binomial" && (mode == Mode::crt || shared_environment)),
+                "RAPIDGLM_GPU_ASSIGNMENT expects cpu, or binomial with RAPIDGLM_GPU=crt");
+        binomial_assignments = value == "binomial" && mode == Mode::crt;
+    }
+}
+
+bool effects_allowed(const Matrix &x, const FitOptions &o) {
+    return fit_mode != FitMode::cpu && x.cols >= 1 && x.cols <= 7 && x.rows > x.cols + 1 &&
+           x.rows <= 1000000 && o.design && o.design->check.ok && o.design->check.rcond >= 1e-8 &&
+           o.family == Family::negative_binomial && o.dispersion == Dispersion::ml &&
+           o.solver == Solver::automatic && o.weights.empty() && o.start.empty() && !o.robust &&
+           !o.cox_reid && !o.nb_warm_start && o.ridge == 0 && o.tolerance == 1e-9 &&
+           o.max_iterations == 100 && o.theta_min == 1e-6 && o.theta_max == 1e8 &&
+           o.max_dispersion_iterations == 60 && (o.offset.empty() || o.offset.size() == x.rows);
+}
+
+std::vector<Effect> fit_effects(const Matrix &x, const FitOptions &o,
+                                const std::vector<const FitResult *> &starts,
+                                const EffectCells &cells, int threads) {
+    const auto begin = std::chrono::steady_clock::now();
+    const std::size_t n = x.rows, q = x.cols;
+    std::vector<Effect> result(starts.size());
+    std::vector<std::size_t> jobs;
+    for (std::size_t j = 0; j < starts.size(); ++j) {
+        const auto *s = starts[j];
+        if (s && s->ok() && !s->has_boundary() && !s->theta_boundary &&
+            s->coefficients.size() == q && s->theta > o.theta_min && s->theta < o.theta_max)
+            jobs.push_back(j);
+    }
+    if (jobs.empty())
+        return result;
+    std::size_t batch = 0, width = 0, fitted = 0;
+    try {
+        const auto shared = gpu_newton::Effects::shared_bytes(n, q),
+                   each = gpu_newton::Effects::fit_bytes(n, q);
+        const char *key = "RAPIDGLM_GPU_WORKSPACE_MB";
+        const auto free = gpu_newton::free_memory();
+        // A quarter of the free memory stays for CUDA and other programs.
+        const auto budget = std::min(free - free / 4, cache_limit_bytes(key, std::getenv(key)));
+        if (budget > shared)
+            width = (budget - shared) / each;
+        // Two staging buffers of at most 256 MiB each.
+        width = std::min({width, jobs.size(), std::size_t(256),
+                          std::max<std::size_t>(1, (std::size_t(64) << 20) / n)});
+        const Vector offsets = o.offset.empty() ? Vector(n, 0) : o.offset;
+        std::unique_ptr<gpu_newton::Effects> solver;
+        for (; width && !solver; width /= 2) {
+            try {
+                solver = std::make_unique<gpu_newton::Effects>(n, q, width, x.values.data(),
+                                                               offsets.data());
+                batch = width;
+            } catch (const gpu_newton::OutOfMemory &) {
+            }
+        }
+        if (!solver) {
+            std::fprintf(stderr, "GPU effect fits using CPU (insufficient memory)\n");
+            return result;
+        }
+        gpu_newton::Staging first(n * batch), second(n * batch);
+        std::uint32_t *now = first.data(), *next = second.data();
+        std::vector<unsigned char> packed(batch), ready(batch);
+        const auto count = [&](std::size_t at) {
+            return at < jobs.size() ? std::min(batch, jobs.size() - at) : 0;
+        };
+        const auto pack = [&](std::size_t at, std::size_t j, std::uint32_t *out) {
+            packed[j] = cells(jobs[at + j], out + j * n);
+            if (!packed[j])
+                std::fill_n(out + j * n, n, 0);
+        };
+        parallel_for(count(0), threads, [&](std::size_t j) { pack(0, j, now); });
+        std::vector<gpu_newton::Result> start(batch), models(batch);
+        for (std::size_t at = 0; at < jobs.size(); at += batch) {
+            const auto m = count(at);
+            ready = packed;
+            for (std::size_t j = 0; j < m; ++j) {
+                const auto &s = *starts[jobs[at + j]];
+                std::copy(s.coefficients.begin(), s.coefficients.end(), start[j].beta);
+                start[j].theta = s.theta;
+            }
+            // One thread drives the GPU while the others prepare the next batch.
+            parallel_for(1 + count(at + batch), threads, [&](std::size_t j) {
+                if (!j)
+                    solver->fit(m, now, start.data(), models.data());
+                else
+                    pack(at + batch, j - 1, next);
+            });
+            for (std::size_t j = 0; j < m; ++j) {
+                const auto &u = models[j];
+                if (!ready[j] || u.status || !std::isfinite(u.beta[q]) || !std::isfinite(u.se[q]) ||
+                    !(u.se[q] > 0) || !(u.theta > o.theta_min && u.theta < o.theta_max))
+                    continue;
+                result[jobs[at + j]] = {u.beta[q], u.se[q]};
+                ++fitted;
+            }
+            std::swap(now, next);
+        }
+    } catch (const gpu_newton::OutOfMemory &) {
+        // Finished batches are kept; the rest is fitted on the CPU.
+        std::fprintf(stderr, "GPU effect fits using CPU (insufficient memory)\n");
+    }
+    std::fprintf(stderr, "GPU effect fits: %zu of %zu pairs, batches of %zu, %.3f seconds\n",
+                 fitted, starts.size(), batch,
+                 std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
+    return result;
+}
 
 bool fit_allowed(const Matrix &x, const FitOptions &o) {
     return fit_mode != FitMode::cpu && x.cols > 0 && x.cols <= gpu_newton::max_p &&
@@ -62,11 +202,17 @@ std::vector<Vector> fit_assignments(const Matrix &x, const Vector &xy) {
     require(x.cols && xy.size() % x.cols == 0, "invalid assignment sufficient statistics");
     const auto count = xy.size() / x.cols;
     std::vector<Vector> result(count);
-    for (std::size_t base = 0; base < count; base += gpu_newton::assignment_batch) {
-        const auto k = std::min<std::size_t>(count - base, gpu_newton::assignment_batch);
+    std::size_t width = gpu_newton::assignment_batch;
+    for (std::size_t base = 0; base < count && width;) {
+        const auto k = std::min<std::size_t>(count - base, width);
         std::vector<gpu_newton::Assignment> fits(k);
-        gpu_newton::assignments(x.rows, x.cols, k, x.values.data(), xy.data() + base * x.cols,
-                                fits.data());
+        try {
+            gpu_newton::assignments(x.rows, x.cols, k, x.values.data(), xy.data() + base * x.cols,
+                                    fits.data());
+        } catch (const gpu_newton::OutOfMemory &) {
+            width = k / 2; // targets left over are fitted on the CPU
+            continue;
+        }
         ++assignment_batches;
         assignment_attempts += k;
         for (std::size_t i = 0; i < k; ++i) {
@@ -77,6 +223,7 @@ std::vector<Vector> fit_assignments(const Matrix &x, const Vector &xy) {
             else
                 result[base + i].assign(f.beta, f.beta + x.cols);
         }
+        base += k;
     }
     return result;
 }
@@ -94,22 +241,37 @@ std::vector<FitResult> fit_nulls(const Matrix &x, const FitOptions &o, const Vec
             "invalid CUDA null batch");
     const auto inverse = o.design->check.inverse();
     std::vector<gpu_newton::Result> out(k);
+    for (auto &fit : out)
+        fit.status = -1;
     {
         // Only the solver uses the default stream. Other CPU workers can
         // rescore earlier fits or submit screens on their nonblocking streams.
         auto &w = workspace;
         std::lock_guard<std::mutex> lock(w.mutex);
-        if (!w.solver || w.n != n || w.p != p || w.count != k) {
-            w.solver.reset();
-            w.solver = std::make_unique<gpu_newton::Solver>(n, p, k);
-            w.n = n;
-            w.p = p;
-            w.count = k;
-        }
         const auto task =
             conditional ? gpu_newton::Task::conditional : gpu_newton::Task::permutation;
-        w.solver->nulls(task, fit_mode != FitMode::generic, x.values.data(), offsets.data(),
-                        packed.data(), inverse.values.data(), out.data());
+        std::size_t width = k;
+        for (std::size_t base = 0; base < k && width;) {
+            const auto count = std::min(width, k - base);
+            try {
+                if (!w.solver || w.n != n || w.p != p || w.count != count) {
+                    w.solver.reset();
+                    w.solver = std::make_unique<gpu_newton::Solver>(n, p, count);
+                    w.n = n;
+                    w.p = p;
+                    w.count = count;
+                }
+                w.solver->nulls(task, fit_mode != FitMode::generic, x.values.data(),
+                                offsets.data() + (conditional ? 0 : base * n),
+                                packed.data() + base * n, inverse.values.data(), out.data() + base);
+            } catch (const gpu_newton::OutOfMemory &) {
+                // Smaller batches; with no room for one fit, the CPU fits the rest.
+                w.solver.reset();
+                width = count / 2;
+                continue;
+            }
+            base += count;
+        }
     }
     ++launches;
     attempted += k;

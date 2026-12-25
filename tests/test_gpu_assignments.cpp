@@ -66,11 +66,35 @@ void check_retries() {
     gpu_newton::assignments(n, 2, 1, x.values.data(), xy.data() + 4, gpu);
     require(gpu[0].status, "singular assignment passed");
 }
+
+// A failed allocation must leave no error behind for the next launch to report.
+void check_out_of_memory() {
+    constexpr int n = 1000000;
+    Matrix x(n, 7, 0.);
+    const Vector offset(n, 0.);
+    bool refused = false;
+    try {
+        // About 260 GB of cells.
+        gpu_newton::Effects(n, 7, 65535, x.values.data(), offset.data());
+    } catch (const gpu_newton::OutOfMemory &) {
+        refused = true;
+    }
+    require(refused, "an impossible effect batch was allocated");
+    constexpr int rows = 128;
+    Matrix small(rows, 2, 1.);
+    for (int i = 0; i < rows; ++i)
+        small(i, 1) = i % 2;
+    const Vector xy = {rows / 2, rows / 4};
+    gpu_newton::Assignment fit;
+    gpu_newton::assignments(rows, 2, 1, small.values.data(), xy.data(), &fit);
+    require(!fit.status, "fit after a failed allocation");
+}
 } // namespace
 
 int main() {
     for (int p = 1; p <= gpu_newton::assignment_columns; ++p)
         check_design(p);
     check_retries();
-    std::cout << "Assignment coefficients, probabilities and retries passed\n";
+    check_out_of_memory();
+    std::cout << "Assignment coefficients, probabilities, retries and memory errors passed\n";
 }

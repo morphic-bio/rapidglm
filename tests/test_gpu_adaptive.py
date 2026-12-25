@@ -25,7 +25,7 @@ class AdaptiveEmpirical(unittest.TestCase):
         for key in ("budgets", "screen", "approximation", "reuse_draws", "batch_scoring"):
             self.cfg.pop(key)
         self.plan = dict(adaptive_empirical=True, prior_m=6, prior_r=1, confirmation_seed=43)
-        env = patch.dict(os.environ, RAPIDGLM_GPU="crt")
+        env = patch.dict(os.environ, RAPIDGLM_GPU="crt", **test_gpu_fits.HOST_FITS)
         env.start()
         self.addCleanup(env.stop)
 
@@ -151,7 +151,7 @@ class AdaptiveEmpirical(unittest.TestCase):
                             (g, f"X{i}", "discovery") for g in (2, 3) for i in targets]))
             with patch.dict(os.environ, clean, clear=True):
                 cpu, _ = self.execute(label+"Host", **opts)
-                os.environ["RAPIDGLM_GPU"] = "crt"
+                os.environ.update(RAPIDGLM_GPU="crt", **test_gpu_fits.HOST_FITS)
                 gpu, rec = self.execute(label+"Device", gpu_direct=True, **opts)
             self.assertEqual(rec["gpu_trial"]["device_counted_pairs"], len(cpu))
             self.assertEqual(rec["gpu_trial"]["direct_counted_pairs"], 2 if label=="mixed" else 0)
@@ -172,7 +172,7 @@ class AdaptiveEmpirical(unittest.TestCase):
         clean = {k: v for k, v in os.environ.items() if not k.startswith("RAPIDGLM_GPU")}
         with patch.dict(os.environ, clean, clear=True):
             cpu, _ = self.execute("host7", **opts)
-            os.environ["RAPIDGLM_GPU"] = "crt"
+            os.environ.update(RAPIDGLM_GPU="crt", **test_gpu_fits.HOST_FITS)
             for width in ("32", "64"):
                 os.environ["RAPIDGLM_GPU_CRT_TARGETS"] = width
                 gpu, rec = self.execute("device7_" + width, gpu_direct=True, **opts)

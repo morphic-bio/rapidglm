@@ -244,7 +244,7 @@ edger_ql <- function(counts, design, col_data = NULL, coefficient = NULL, contra
 #'   family) with run-level values in `attr(, "run")`: retained_cells, the rejection counts,
 #'   device_used, gpu_draws, gpu_counted_pairs, null_fits (null models fitted),
 #'   crt_draw_used, null_start_used, null_refined,
-#'   null_cold_refits and, by kind, pairs_listed_<kind>,
+#'   null_cold_refits, gpu_effect_fits and cpu_effect_fits, and, by kind, pairs_listed_<kind>,
 #'   pairs_passing_qc_<kind> and family_size_<kind> (the size of the adjustment family).
 #' @param device "cpu" (default), "cuda" for high-MOI batched CRT with complement
 #'   controls, or "auto" to allow CPU fallback. CUDA defaults to independent

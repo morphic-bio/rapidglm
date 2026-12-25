@@ -79,35 +79,15 @@ int main(int argc, char **argv) {
             throw std::invalid_argument("RAPIDGLM_GPU_CRT requires a RAPIDGLM_CUDA_TRIAL build");
 #endif
         }
-        if (const char *fits = std::getenv("RAPIDGLM_GPU_FIT"); fits && *fits) {
 #ifdef RAPIDGLM_GPU_FITS
-            require(gpu_trial::mode == gpu_trial::Mode::nb ||
-                        gpu_trial::mode == gpu_trial::Mode::crt,
-                    "RAPIDGLM_GPU_FIT needs RAPIDGLM_GPU=nb or crt");
-            if (std::string(fits) == "specialized")
-                gpu_trial::fit_mode = gpu_trial::FitMode::specialized;
-            else if (std::string(fits) == "generic")
-                gpu_trial::fit_mode = gpu_trial::FitMode::generic;
-            else if (std::string(fits) == "compact" && gpu_trial::mode == gpu_trial::Mode::crt)
-                gpu_trial::fit_mode = gpu_trial::FitMode::compact;
-            else
+        gpu_trial::configure_fits();
+#else
+        for (const char *key : {"RAPIDGLM_GPU_FIT", "RAPIDGLM_GPU_ASSIGNMENT"})
+            if (const char *value = std::getenv(key);
+                value && *value && std::string(value) != "cpu")
                 throw std::invalid_argument(
-                    "RAPIDGLM_GPU_FIT expects generic, specialized or compact (CRT only)");
-#else
-            throw std::invalid_argument(
-                "RAPIDGLM_GPU_FIT requires RAPIDGLM_GPU_NEWTON and RAPIDGLM_CUDA_TRIAL");
+                    std::string(key) + " requires RAPIDGLM_GPU_NEWTON and RAPIDGLM_CUDA_TRIAL");
 #endif
-        }
-        if (const char *a = std::getenv("RAPIDGLM_GPU_ASSIGNMENT"); a && *a) {
-#ifdef RAPIDGLM_GPU_FITS
-            require(gpu_trial::mode == gpu_trial::Mode::crt && std::string(a) == "binomial",
-                    "RAPIDGLM_GPU_ASSIGNMENT expects binomial with RAPIDGLM_GPU=crt");
-            gpu_trial::binomial_assignments = true;
-#else
-            throw std::invalid_argument(
-                "RAPIDGLM_GPU_ASSIGNMENT requires RAPIDGLM_GPU_NEWTON and RAPIDGLM_CUDA_TRIAL");
-#endif
-        }
         auto start = std::chrono::steady_clock::now();
         double sceptre_call_seconds = -1;
         double bulk_call_seconds = -1;
@@ -125,11 +105,7 @@ int main(int argc, char **argv) {
                                 std::istreambuf_iterator<char>());
         std::istringstream config_stream(config_text);
         boost::property_tree::read_json(config_stream, config);
-#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
-        const bool adaptive = true;
-#else
         const bool adaptive = config.get<bool>("adaptive_empirical", false);
-#endif
         const bool gpu_direct = config.get<bool>("gpu_direct", adaptive);
         const bool tier2 = config.get<bool>("gasperini_tier2", false);
         require(!gpu_direct || (command == "sceptre" && gpu_crt && !tier2),
@@ -302,7 +278,8 @@ int main(int argc, char **argv) {
         };
         std::size_t failures = 0, retained = responses.rows, calibration = 0, power = 0,
                     discoveries = 0, samplers_cached = 0, samplers_rebuilt = 0,
-                    sampler_cache_mb = 0, null_fits = 0, null_refined = 0, null_cold_refits = 0;
+                    sampler_cache_mb = 0, null_fits = 0, null_refined = 0, null_cold_refits = 0,
+                    effects_on_gpu = 0, effects_on_cpu = 0;
         // The null start of NT-control pairs (sceptre): asked for and used.
         const auto null_start = config.get<std::string>("null_start", "refine");
         bool null_start_refine_used = false;
@@ -364,9 +341,13 @@ int main(int argc, char **argv) {
                         !config.get<bool>("reuse_draws", false),
                     "fractional CUDA requires independent batched draws without early stopping");
 #ifdef RAPIDGLM_GPU_FITS
-                require(gpu_trial::fit_mode == gpu_trial::FitMode::cpu &&
-                            !gpu_trial::binomial_assignments,
-                        "fractional CUDA requires host null and propensity fits");
+                // Fractional assignments use host fits; asking for others is an error.
+                for (const char *key : {"RAPIDGLM_GPU_FIT", "RAPIDGLM_GPU_ASSIGNMENT"})
+                    if (const char *value = std::getenv(key); value && *value)
+                        require(std::string(value) == "cpu",
+                                "fractional CUDA requires host null and propensity fits");
+                gpu_trial::fit_mode = gpu_trial::FitMode::cpu;
+                gpu_trial::binomial_assignments = false;
 #endif
 #ifdef RAPIDGLM_GPU_ADAPTIVE
                 if (const auto reason =
@@ -1013,6 +994,8 @@ int main(int argc, char **argv) {
                 result = std::move(*merged);
             }
             warn_samplers(samplers_rebuilt);
+            effects_on_gpu = result.effects_on_gpu;
+            effects_on_cpu = result.effects_on_cpu;
             if (training)
                 io::write_pareto_rule(prefix + ".pareto.json", *training,
                                       hashes.at(config.get<std::string>("pareto_controls")),
@@ -1259,6 +1242,8 @@ int main(int argc, char **argv) {
                 by_kind("pairs_passing_qc", pairs_passing_qc);
                 by_kind("family_size", family_sizes);
                 record << ",\n  \"null_fits\": " << null_fits;
+                record << ",\n  \"effects_fitted\": {\"gpu\": " << effects_on_gpu
+                       << ", \"cpu\": " << effects_on_cpu << "}";
                 record << ",\n  \"null_start\": ";
                 io::quoted(record, null_start);
                 record << ",\n  \"null_start_used\": "

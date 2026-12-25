@@ -95,6 +95,10 @@ table gains the scalars `null_start_used`, `null_refined` and
 response columns instead of a list of pairs and returns a second table, the
 tally of the pairs that fail pair QC by target and kind.
 
+1.9.3 adds the scalars `gpu_effect_fits` and `cpu_effect_fits` to the
+`rapidglm_sceptre` table: the effects of discoveries fitted on each device
+after the adjustment (`effect_fits` significant).
+
 1.6.0 then appends `batch_scoring` (default 1): CRT with complement controls
 scores each response's pairs together, with the records of scoring them one by
 one (0). A caller built against an earlier header gets the defaults of both.

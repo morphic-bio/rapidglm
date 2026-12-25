@@ -43,6 +43,36 @@ For a separate CPU comparison choose `crt_draw: "direct"` with the same
 seed and stream keys. The default CPU hazard sampler uses different draws.
 See [the method](../METHODS.md#fractional-assignments) for tie handling.
 
+## Model fits on the GPU
+
+With `RAPIDGLM_GPU=crt` three kinds of model are fitted on the GPU by default.
+
+| Fit | Run on the CPU instead with | Also on the CPU |
+|---|---|---|
+| Guide assignment (binomial) | `RAPIDGLM_GPU_ASSIGNMENT=cpu` | Fits that separate or do not converge. |
+| Response null (negative binomial) | `RAPIDGLM_GPU_FIT=cpu` | Fits that fail or end at a bound of theta. |
+| Effects of discoveries (`log2fc`, `log2fc_se`) | `RAPIDGLM_GPU_FIT=cpu` | See below. |
+
+Effects are fitted after the multiple-testing adjustment, so they cannot change
+a P value or a call. The GPU fits them for negative-binomial models with ML
+dispersion, up to seven design columns and one million cells, with or without
+offsets. Fixed dispersion, other families, weights, ridge, robust or Cox-Reid
+fits, non-targeting controls, fractional assignments, `warm_start_effects:
+false` and `effect_fits: "all"` use the CPU. The GPU first fits a Poisson model
+to each pair. A pair goes to the CPU if that fit shows no overdispersion, because
+the CPU then fits from two starts and keeps the better, or if a GPU fit does not
+converge. The GPU estimates and standard errors agree with the CPU's
+to a relative 1e-9.
+
+`effects_fitted` in `.run.json` counts the effects of the discoveries fitted on
+each device. `gpu_fit` and `gpu_assignment` record the other two fits. C, Python
+and R return `gpu_effect_fits` and `cpu_effect_fits`, and read the same
+variables. A QTL call of the library ignores `compact` and `binomial`, which
+apply only to `sceptre`.
+
+`RAPIDGLM_GPU_FIT` also accepts `generic`, `specialized` and `compact`. They
+select the kernel of the null fits. `compact` is the default.
+
 ## Whole-screen benchmark
 
 The preprint evaluates 7,418 genes against 3,776 enhancer targets in 207,324
@@ -101,8 +131,7 @@ run the regular CLI with the [fitted-tail configuration](../benchmarks/gpu_newto
 
 ```sh
 export OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
-export RAPIDGLM_GPU=crt RAPIDGLM_GPU_FIT=compact RAPIDGLM_GPU_ASSIGNMENT=binomial
-export RAPIDGLM_GPU_ALIAS_CACHE_MB=auto
+export RAPIDGLM_GPU=crt
 "$root/build-gpu/rapidglm" sceptre "$bench/fitted.json"
 ```
 
@@ -145,12 +174,12 @@ and the environment of the previous section.
 - For the same draws on both devices, name the same sampler. The fused kernel
   adds the cells of a draw in another order, so fitted p-values can differ in
   their last digits.
-- `RAPIDGLM_GPU_ASSIGNMENT=binomial` also fits the assignment model on the
-  device. Its rounding can change a few draws of a target, and then the p-values
-  of that target differ by more. In the whole Gasperini test set this affected
-  298 of 27,249,180 tested pairs, from two targets, by up to 0.3%. No call
-  changed. With the variable unset, these pairs agreed with the CPU to a
-  relative 1e-12.
+- The assignment model is fitted on the device by default. Its rounding can
+  change a few draws of a target, and then the p-values of that target differ
+  by more. In the whole Gasperini test set this affected 298 of 27,249,180
+  tested pairs, from two targets, by up to 0.3%. No call changed. With
+  `RAPIDGLM_GPU_ASSIGNMENT=cpu`, these pairs agreed with the CPU to a relative
+  1e-12.
 
 ## Memory
 
@@ -161,6 +190,26 @@ of the free device memory. Set `RAPIDGLM_GPU_ALIAS_CACHE_MB` for fused alias
 tables or `RAPIDGLM_GPU_HAZARD_CACHE_MB` for packed hazard tables to limit the
 budget in MiB. A zero limit streams the tables. `RAPIDGLM_GPU_CRT_LOW_VRAM=0`
 disables grouping. Leave `RAPIDGLM_GPU_CRT` unset with `alias_philox`.
+
+### A card with little memory
+
+Nothing needs to be set. Each stage sizes its work from the free memory of the
+card.
+
+- The targets are divided into groups whose sampling tables fit. In
+  `adaptive_empirical` runs this is `block_width: "auto"`, the default.
+- Effect fits use smaller batches, and null and assignment fits are retried in
+  smaller batches if an allocation fails. With no room for one fit, the CPU
+  does the rest.
+- `RAPIDGLM_GPU_ALIAS_CACHE_MB` limits the sampling tables and
+  `RAPIDGLM_GPU_WORKSPACE_MB` the memory of the effect fits. Both change the
+  grouping or the batches. Effects do not depend on the batch size. With GPU
+  null fits, a statistic can differ in its last digits between groupings. On
+  1,200 Gasperini pairs in one and two groups, the draw counts and the result
+  table were identical.
+- A small `RAPIDGLM_GPU_WORKSPACE_MB` also enters the memory estimate made
+  before `adaptive_empirical`, `gpu_direct` and fractional runs. Below about
+  256 MiB the whole run uses the CPU.
 
 ## Gasperini Tier 2 preset
 

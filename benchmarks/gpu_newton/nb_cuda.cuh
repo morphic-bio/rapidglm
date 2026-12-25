@@ -1,4 +1,5 @@
 #pragma once
+#include "solver.hpp"
 #include <cmath>
 #include <cuda_runtime.h>
 #include <stdexcept>
@@ -6,6 +7,12 @@
 namespace gpu_newton {
 namespace {
 void check(cudaError_t rc) {
+    if (rc == cudaErrorMemoryAllocation) {
+        // Clear the runtime's last error. A caller that goes on with less
+        // memory would otherwise read it after its next launch.
+        cudaGetLastError();
+        throw OutOfMemory(cudaGetErrorString(rc));
+    }
     if (rc != cudaSuccess)
         throw std::runtime_error(cudaGetErrorString(rc));
 }

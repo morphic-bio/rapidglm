@@ -124,7 +124,8 @@ class SharedDraws(unittest.TestCase):
                 dict(cfg, output=str(self.data.root / name))))
             proc = test_cli.subprocess.run(
                 [test_cli.BINARY, "sceptre", path], capture_output=True, text=True,
-                env=dict(self.environment(), RAPIDGLM_GPU=device))
+                env=dict(self.environment(), RAPIDGLM_GPU=device,
+                         **test_gpu_fits.HOST_FITS))
             self.assertEqual(proc.returncode, 0, proc.stderr)
             tables.append((self.data.root / f"{name}.tsv").read_bytes())
         self.assertEqual(*tables)

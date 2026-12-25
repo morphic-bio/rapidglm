@@ -1,5 +1,8 @@
 #pragma once
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 // Batched CUDA solvers for dense count models and binary assignment designs.
@@ -16,6 +19,12 @@ struct Result {
     double beta[max_p], se[max_p], theta, loglik;
     int status, steps, retries, evaluations;
 };
+// Device memory could not be allocated. Callers use less, or the CPU.
+struct OutOfMemory : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+// Free memory of the current device.
+std::size_t free_memory();
 struct Times {
     double upload_ms = 0, fit_ms = 0, download_ms = 0;
     double reduce_ms = 0, solve_ms = 0;
@@ -32,15 +41,42 @@ class Solver {
     // Conditional NB has one common offset vector.
     void nulls(Task task, bool specialized, const double *x, const double *offset,
                const double *responses, const double *inverse_xtx, Result *out);
-#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
-    // Benchmark only. Six shared covariates plus one fit-specific indicator.
-    // y and g are fit-major. The null coefficients and dispersion are per fit.
-    void effects(const double *x, const double *off, const double *y, const unsigned char *g,
-                 const Result *start, Result *out);
-#endif
     Times run(Model model, Policy policy, const double *x, const double *offset,
               const double *responses, const double *inverse_xtx, Result *out,
               bool profile = false);
+};
+
+// Negative-binomial fits, with ML dispersion, of q shared columns (1 to 7) and
+// an indicator of each fit's own, last. Every fit has n cells of 32-bit words:
+// the count, with the indicator in the top bit.
+class Effects {
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+
+  public:
+    // Device bytes: the shared part, and for each fit of a batch.
+    static std::size_t shared_bytes(int n, int q);
+    static std::size_t fit_bytes(int n, int q);
+    // x is row-major n by q.
+    Effects(int n, int q, int capacity, const double *x, const double *offset);
+    ~Effects();
+    // Start at beta[0..q) and theta of each result, with indicator coefficient 0.
+    // out gets the estimates, standard errors and a status, 0 if converged.
+    void fit(int m, const std::uint32_t *cells, const Result *start, Result *out);
+};
+// Host memory for uploads: page-locked where the system allows it.
+class Staging {
+    std::uint32_t *pinned = nullptr;
+    std::vector<std::uint32_t> pageable;
+
+  public:
+    explicit Staging(std::size_t count);
+    ~Staging();
+    Staging(const Staging &) = delete;
+    Staging &operator=(const Staging &) = delete;
+    std::uint32_t *data() {
+        return pinned ? pinned : pageable.data();
+    }
 };
 
 // Bernoulli logit assignment fits share an unweighted design with a leading

@@ -10,6 +10,10 @@
 namespace gpu_newton {
 namespace {
 void check(cublasStatus_t rc) {
+    if (rc == CUBLAS_STATUS_ALLOC_FAILED) {
+        cudaGetLastError();
+        throw OutOfMemory("cuBLAS could not allocate device memory");
+    }
     if (rc != CUBLAS_STATUS_SUCCESS)
         throw std::runtime_error("cuBLAS error " + std::to_string(int(rc)));
 }
@@ -977,9 +981,6 @@ Times Solver::run(Model m, Policy policy, const double *x, const double *off, co
 }
 
 namespace {
-#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
-#include "adaptive_projection/effects.cuh"
-#endif
 // Binary logistic regression with a common design and leading intercept.
 // The only terms involving the labels are X'y, used in both the likelihood
 // and the score. Keep those sparse sufficient statistics on the device.
@@ -1172,4 +1173,5 @@ void assignments(int n, int p, int count, const double *x, const double *xy, Ass
         }
     }
 }
+#include "effects.cuh"
 } // namespace gpu_newton

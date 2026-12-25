@@ -1,4 +1,4 @@
-"""Exercise the adaptive benchmark on a small, multi-target input."""
+"""Exercise an adaptive screen on a small, multi-target input."""
 import argparse
 import csv
 import hashlib
@@ -12,21 +12,21 @@ import tempfile
 def check(binary, config, cap, root):
     source = json.loads(config.read_text())
     source.pop("block_width", None)
-    source.pop("resume_blocks", None)
     with open(source["pairs"]) as f:
         targets = {r["target"] for r in csv.DictReader(f, delimiter="\t")
                    if r["kind"] == "discovery"}
     if len(targets) < 2:
         raise ValueError("Use at least two discovery targets")
+    # The files are compared byte for byte, so the model fits stay on the CPU. A
+    # GPU null fit can change the last digits of a statistic with the grouping.
     env = dict(os.environ, RAPIDGLM_GPU="crt", RAPIDGLM_GPU_CRT_COUNTS="1",
+               RAPIDGLM_GPU_FIT="cpu", RAPIDGLM_GPU_ASSIGNMENT="cpu",
                OPENBLAS_NUM_THREADS="1")
     env.pop("RAPIDGLM_GPU_ALIAS_CACHE_MB", None)
     baseline = None
-    for label in ("single", "auto", "capped", "resume"):
+    for label in ("single", "auto", "capped"):
         output = root / label
-        blocks = root / ("capped.blocks" if label == "resume" else label + ".blocks")
-        if label != "resume":
-            blocks.mkdir()
+        blocks = root / (label + ".blocks")
         cfg = dict(source, output=str(output), block_cache=str(blocks))
         options = env.copy()
         if label == "single":
@@ -34,9 +34,6 @@ def check(binary, config, cap, root):
         elif label == "capped":
             cfg["block_width"] = "auto"
             options["RAPIDGLM_GPU_ALIAS_CACHE_MB"] = str(cap)
-        elif label == "resume":
-            # Restore the saved width even though the explicit cache limit is now gone.
-            cfg["resume_blocks"] = 1
         path = output.with_suffix(".json")
         path.write_text(json.dumps(cfg, indent=2))
         subprocess.run([binary, "sceptre", path], env=options, check=True)
@@ -53,13 +50,12 @@ def check(binary, config, cap, root):
         comparison["plan"] = plan
         for suffix in (".screen.bin", ".rule.tsv", ".route.tsv", ".million.tsv", ".tsv", ".qq.tsv"):
             comparison[suffix] = hashlib.sha256(output.with_suffix(suffix).read_bytes()).hexdigest()
-        # The device counter omits previously completed draws on a resumed run.
         with output.with_suffix(".tsv").open() as f:
             tested = [r for r in csv.DictReader(f, delimiter="\t") if r["status"] == "ok"]
         if not tested or any(r["approximation"] != "0" for r in tested):
             raise RuntimeError("Expected empirical results")
         draws = int(plan["first_draws"]) + sum(int(r["draws"]) for r in tested)
-        if label != "resume" and draws != record["gpu_trial"]["crt_draws"]:
+        if draws != record["gpu_trial"]["crt_draws"]:
             raise RuntimeError("GPU and output draw counts disagree")
         if baseline is None:
             baseline = comparison

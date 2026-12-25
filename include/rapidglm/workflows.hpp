@@ -1,10 +1,4 @@
 #pragma once
-#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
-#include "solver.hpp"
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
-#endif
 #include "batch_scoring.hpp"
 #ifdef RAPIDGLM_CUDA_TRIAL
 #include "gpu_trial.hpp"
@@ -555,6 +549,8 @@ struct SceptreResult {
     // Targets whose CRT sampler was kept for all their pairs, and targets that
     // did not fit SceptreOptions::sampler_cache_bytes and rebuilt it per pair.
     std::size_t samplers_cached = 0, samplers_rebuilt = 0;
+    // Deferred effect fits (EffectFits::significant) by where they ran.
+    std::size_t effects_on_gpu = 0, effects_on_cpu = 0;
 };
 namespace detail {
 // The O(p^2) part of a response's score state with complement controls: the
@@ -2843,8 +2839,89 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         for (std::size_t k = 0; k < result.tests.size(); ++k)
             if (result.tests[k].status == "ok" && result.tests[k].adjusted_p <= o.alpha)
                 selected.push_back(k);
-#ifdef RAPIDGLM_ADAPTIVE_BENCHMARK
-#include "adaptive_projection/effects.inc"
+        result.effects_on_cpu = selected.size();
+#ifdef RAPIDGLM_GPU_FITS
+        // Fit on the GPU what it supports; the loop below takes the rest.
+        // Unsupported: a family other than negative binomial, fixed dispersion,
+        // weights, a ridge, robust or Cox-Reid fits, more than 7 design columns
+        // or 1,000,000 cells, non-targeting controls, fractional assignments
+        // and warm_start_effects off.
+        if (gpu_trial::mode == gpu_trial::Mode::crt && !selected.empty() && !o.nt_controls &&
+            !o.fractional_assignments && o.warm_start_effects &&
+            gpu_trial::effects_allowed(common_design, common_options)) {
+            // The device memory of the null fits is free for the batches.
+            gpu_trial::release_fits();
+            std::vector<FitResult>().swap(cuda_nulls);
+            // A merge keeps no pair's start values: take the response's null.
+            if (shard.results) {
+                std::map<std::size_t, std::vector<std::size_t>> by_response;
+                for (auto k : selected)
+                    by_response[tasks[row_task[k]].pair.response].push_back(row_task[k]);
+                std::vector<const std::pair<const std::size_t, std::vector<std::size_t>> *> list;
+                for (const auto &entry : by_response)
+                    list.push_back(&entry);
+                parallel_for(list.size(), o.threads, [&](std::size_t r) {
+                    const auto response = list[r]->first;
+                    const auto *null = shared_null(response);
+                    const auto start = detail::effect_start(
+                        null ? *null
+                             : fit_null(common_design, subset(responses.column(response), cells),
+                                        common_options));
+                    for (auto task_id : list[r]->second)
+                        effect_starts[task_id] = std::make_unique<FitResult>(start);
+                });
+            }
+            std::vector<const FitResult *> starts(selected.size());
+            for (std::size_t s = 0; s < selected.size(); ++s)
+                starts[s] = effect_starts[row_task[selected[s]]].get();
+            std::vector<std::size_t> position;
+            if (cells.size() != n) {
+                position.assign(n, cells.size());
+                for (std::size_t i = 0; i < cells.size(); ++i)
+                    position[cells[i]] = i;
+            }
+            const auto pack = [&](std::size_t s, std::uint32_t *out) {
+                const auto &task = tasks[row_task[selected[s]]];
+                const auto response = task.pair.response;
+                std::fill_n(out, cells.size(), 0);
+                bool counted = true;
+                const auto put = [&](std::size_t i, double y) {
+                    if (y >= 0 && y < 2147483648. && y == std::floor(y))
+                        out[i] = static_cast<std::uint32_t>(y);
+                    else
+                        counted = false;
+                };
+                if constexpr (std::is_same_v<Responses, CountMatrix>) {
+                    responses.for_each(response, [&](std::size_t cell, double y) {
+                        const auto i = position.empty() ? cell : position[cell];
+                        if (i < cells.size())
+                            put(i, y);
+                    });
+                } else {
+                    const auto y = responses.column(response);
+                    for (std::size_t i = 0; i < cells.size(); ++i)
+                        put(i, y[cells[i]]);
+                }
+                for (auto i : membership(task).positions)
+                    out[i] |= 0x80000000u;
+                return counted;
+            };
+            const auto fits =
+                gpu_trial::fit_effects(common_design, common_options, starts, pack, o.threads);
+            std::size_t left = 0;
+            for (std::size_t s = 0; s < selected.size(); ++s) {
+                if (!std::isfinite(fits[s].estimate)) {
+                    selected[left++] = selected[s];
+                    continue;
+                }
+                auto &r = result.tests[selected[s]];
+                r.log2fc = fits[s].estimate / std::log(2.0);
+                r.log2fc_se = fits[s].standard_error / std::log(2.0);
+            }
+            result.effects_on_gpu = selected.size() - left;
+            result.effects_on_cpu = left;
+            selected.resize(left);
+        }
 #endif
         parallel_for(selected.size(), o.threads, [&](auto s) {
             auto &r = result.tests[selected[s]];
@@ -2878,7 +2955,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             // Shards keep no per-task null state: take it from the response's
             // null (or refit the pair's), which gives the same O(p) start.
             FitResult start = effect_starts[task_id] ? *effect_starts[task_id] : FitResult();
-            if (shard.results) {
+            if (shard.results && !effect_starts[task_id]) {
                 const auto *null = o.nt_controls ? nullptr : shared_null(task.pair.response);
                 start = detail::effect_start(null ? *null : fit_null(x, y, options));
             }

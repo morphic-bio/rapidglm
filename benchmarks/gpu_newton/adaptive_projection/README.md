@@ -1,9 +1,10 @@
 # Gasperini adaptive resampling benchmark
 
-This optional executable reproduces the two-stage whole-screen workflow
-in the RapidGLM preprint. It uses independent draws to screen and confirm
-associations. It is specific to the high-MOI Gasperini design and its
-preselected planning values. For general analyses, use the
+This is the configuration of the two-stage whole-screen workflow in the
+RapidGLM preprint. It runs in the ordinary CUDA CLI as
+[`adaptive_empirical`](../../../docs/GPU_ADAPTIVE.md). It uses independent
+draws to screen and confirm associations. The planning values are specific to
+the high-MOI Gasperini screen. For general analyses, use the
 [regular SCEPTRE interface](../../../docs/GPU_SCEPTRE_C_API.md).
 
 ## Run
@@ -16,23 +17,18 @@ prepared files. The following assumes the files are in `build-gpu/gas`.
 ```sh
 root=$PWD
 bench=$root/benchmarks/gpu_newton/adaptive_projection
-cmake --build build-gpu -j4 --target rapidglm_gpu_adaptive
+cmake --build build-gpu -j4 --target rapidglm_cli
 cd "$root/build-gpu/gas"
-mkdir blocks
 export OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export OMP_DYNAMIC=false OMP_PROC_BIND=true
-export RAPIDGLM_GPU=crt RAPIDGLM_GPU_FIT=compact RAPIDGLM_GPU_ASSIGNMENT=binomial
-export RAPIDGLM_GPU_ALIAS_CACHE_MB=auto RAPIDGLM_GPU_CRT_TARGETS=64
-export RAPIDGLM_GPU_CRT_SCORES=1048576 RAPIDGLM_GPU_CRT_PINNED=1 RAPIDGLM_GPU_CRT_COUNTS=1
-export STUDY_EFFECT_BATCH=96
-"$root/build-gpu/rapidglm_gpu_adaptive" sceptre "$bench/adaptive.json"
+export RAPIDGLM_GPU=crt
+"$root/build-gpu/rapidglm" sceptre "$bench/adaptive.json"
 ```
 
 Use [adaptive.json](adaptive.json) with explicit pairs. Paths are relative
-to the working directory. The separate [fitted.json](fitted.json) works with
-the standard CUDA CLI and the same inputs. The benchmark executable requires
-`confirmation_seed`. The standard CUDA CLI accepts it with
-[`adaptive_empirical`](../../../docs/GPU_ADAPTIVE.md).
+to the working directory. The separate [fitted.json](fitted.json) runs the
+fitted-tail workflow on the same inputs. The GPU fits the assignment and null
+models and the effects, and no other variables are needed.
 
 ## Sampling and output
 
@@ -47,9 +43,8 @@ the standard CUDA CLI and the same inputs. The benchmark executable requires
    cutoff received 2,681,515. Controls use a separate cap of 199,999.
 3. The second seed drives confirmation. The reported p-values use only
    confirmation draws. The final adjustment retains the full discovery
-   denominator. Effect estimation follows adjustment. The GPU effect
-   batches require the original 207,324 cells and six-column design.
-   Unset `STUDY_EFFECT_BATCH` to fit effects on the CPU.
+   denominator. Effect estimation follows adjustment and runs on the
+   [GPU](../../../docs/GPU_CRT.md#model-fits-on-the-gpu).
 
 `adaptive.tsv` is a compact table of selected tests and controls.
 `adaptive.screen.bin` records the pilot in discovery-list order.
@@ -66,9 +61,6 @@ RTX 4080 and RTX 6000 Ada. To request a fixed width, set `block_width` in
 the configuration. Each group repeats the pilot null fits. All groups feed
 one routing decision and one final adjustment per family.
 
-Use a new, empty `block_cache` directory for each run. To resume the identical
-input and configuration, set `resume_blocks` to the number of complete leading
-blocks. The cache checks seeds, budget, block width, index and row count.
-It does not hash the inputs. Never reuse blocks after changing input data or
-the pair order. The [memory regression check](check_memory.py) compares a
-single pass, automatic sizing, capped memory and resumption on a small panel.
+Use a new or empty `block_cache` directory for each run. A screen cannot be
+resumed. The [memory regression check](check_memory.py) compares a single pass,
+automatic sizing and capped memory on a small panel.

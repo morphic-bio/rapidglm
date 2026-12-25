@@ -323,8 +323,7 @@ struct SceptreExecution : ApplicationExecution {
         mode = Mode::crt;
         crt_mode = c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX ? CrtMode::fused : CrtMode::packed;
         philox_hazard = c.crt_draw != RAPIDGLM_CRT_HAZARD;
-        fit_mode = FitMode::compact;
-        binomial_assignments = true;
+        configure_fits(true);
         begin_screen();
 #endif
     }
@@ -412,7 +411,9 @@ std::unique_ptr<rapidglm_table> sceptre_table(const SceptreResult &r, int crt_dr
                                           ? double(RAPIDGLM_NULL_START_REFINE)
                                           : double(RAPIDGLM_NULL_START_COLD)},
                   {"null_refined", static_cast<double>(r.null_refined)},
-                  {"null_cold_refits", static_cast<double>(r.null_cold_refits)}};
+                  {"null_cold_refits", static_cast<double>(r.null_cold_refits)},
+                  {"gpu_effect_fits", static_cast<double>(r.effects_on_gpu)},
+                  {"cpu_effect_fits", static_cast<double>(r.effects_on_cpu)}};
     t->scalars.emplace_back("division_mode", static_cast<int>(vmath::division_mode()));
     // By kind, in the order of RAPIDGLM_PAIR_*.
     const auto by_kind = [&](const char *name, const std::array<std::size_t, 3> &counts) {
@@ -986,7 +987,7 @@ int rapidglm_qtl_ex(const rapidglm_qtl_phenotypes *phenotypes,
             using namespace gpu_trial;
             mode = gaussian ? Mode::gaussian : Mode::nb;
             if (nb)
-                fit_mode = FitMode::specialized;
+                configure_fits(true);
             begin_screen();
         }
 #endif

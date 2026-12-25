@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import test_cli
+from test_gpu_fits import HOST_FITS
 
 
 class ParetoScores(unittest.TestCase):
@@ -25,7 +26,8 @@ class ParetoScores(unittest.TestCase):
         def run(label, gpu, **options):
             with patch.dict(os.environ, env, clear=True):
                 if gpu:
-                    os.environ.update(RAPIDGLM_GPU="crt", RAPIDGLM_GPU_CRT_COUNTS="1")
+                    os.environ.update(RAPIDGLM_GPU="crt", RAPIDGLM_GPU_CRT_COUNTS="1",
+                                      **HOST_FITS)
                     options["gpu_direct"] = True
                 proc, rows, log = data.sceptre_run(label, config, **options)
             self.assertEqual(proc.returncode, 0, proc.stderr)
