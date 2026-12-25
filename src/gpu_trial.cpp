@@ -25,7 +25,7 @@ std::atomic<Mode> mode{Mode::cpu};
 CrtMode crt_mode = CrtMode::original;
 bool philox_hazard = false;
 CrtTuning crt_tuning;
-void configure_crt() {
+void configure_crt(bool large_batch) {
     auto choice = [](const char *key, std::size_t a, std::size_t b) {
         const char *value = std::getenv(key);
         if (!value || !*value)
@@ -38,9 +38,13 @@ void configure_crt() {
                                         " or " + std::to_string(b));
         return n;
     };
-    crt_tuning.targets = choice("RAPIDGLM_GPU_CRT_TARGETS", 32, 64);
-    crt_tuning.scores = choice("RAPIDGLM_GPU_CRT_SCORES", 262144, 1048576);
-    crt_tuning.pinned = choice("RAPIDGLM_GPU_CRT_PINNED", 0, 1);
+    // A variable that is set takes precedence over the option.
+    const auto batch = [&](const char *key, std::size_t large, std::size_t small) {
+        return large_batch ? choice(key, large, small) : choice(key, small, large);
+    };
+    crt_tuning.targets = batch("RAPIDGLM_GPU_CRT_TARGETS", 64, 32);
+    crt_tuning.scores = batch("RAPIDGLM_GPU_CRT_SCORES", 1048576, 262144);
+    crt_tuning.pinned = batch("RAPIDGLM_GPU_CRT_PINNED", 1, 0);
     crt_tuning.counts = choice("RAPIDGLM_GPU_CRT_COUNTS", 1, 0);
     const char *memory = std::getenv("RAPIDGLM_GPU_CRT_LOW_VRAM");
     if (!memory || !*memory || std::strcmp(memory, "auto") == 0)
@@ -51,6 +55,13 @@ void configure_crt() {
         crt_tuning.memory = CrtMemory::grouped;
     else
         throw std::invalid_argument("RAPIDGLM_GPU_CRT_LOW_VRAM expects auto, 0 or 1");
+}
+bool shrink_batches() {
+    const char *value = std::getenv("RAPIDGLM_GPU_CRT_SCORES");
+    if ((value && *value) || crt_tuning.scores == 262144)
+        return false;
+    configure_crt(false);
+    return true;
 }
 namespace {
 std::atomic<std::uint64_t> resident_draws{0}, fractional_pairs{0};
@@ -443,13 +454,14 @@ const char *fractional_limit(std::size_t n, std::size_t columns, int threads) {
         return "insufficient_workspace";
     CHECK_GPU(capacity);
     // Records, probabilities, presence pool, strata, bins, projection and scores.
-    const auto bytes = sizeof(double) * (crt_tuning.scores + n * (columns + 4) + 56) + n +
-                       sizeof(ValueBin) * detail::PresenceValues::max_strata;
     const auto usable = std::min(free, limit);
     constexpr auto reserve = std::size_t(256) << 20;
-    return usable <= reserve || (usable - reserve) / 3 / bytes < std::size_t(threads)
-               ? "insufficient_workspace"
-               : nullptr;
+    const auto fits = [&] {
+        const auto bytes = sizeof(double) * (crt_tuning.scores + n * (columns + 4) + 56) + n +
+                           sizeof(ValueBin) * detail::PresenceValues::max_strata;
+        return usable > reserve && (usable - reserve) / 3 / bytes >= std::size_t(threads);
+    };
+    return fits() || (shrink_batches() && fits()) ? nullptr : "insufficient_workspace";
 }
 
 ResampleResult fractional_crt(const BinaryScoreWorkspace &model, const Sampler &sampler,

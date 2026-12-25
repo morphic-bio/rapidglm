@@ -18,15 +18,19 @@ extern bool philox_hazard;
 // Set once in the CLI before starting workers.
 enum class CrtMemory { automatic, single, grouped };
 struct CrtTuning {
-    std::size_t targets = 32, scores = 262144;
-    bool pinned = false, counts = true;
+    std::size_t targets = 64, scores = 1048576;
+    bool pinned = true, counts = true;
     CrtMemory memory = CrtMemory::automatic;
     bool gasperini_tier2 = false;
     // NVRTC and the host projection tile must use the same leading dimension.
     bool seven_columns = false;
 };
 extern CrtTuning crt_tuning;
-void configure_crt();
+// Without large batches the limits are 32 targets, 262,144 scores and ordinary host memory.
+void configure_crt(bool large_batch = true);
+// A large score buffer can be what keeps a run off a device with little free
+// memory. Return to the smaller limits, unless a variable sets the scores.
+bool shrink_batches();
 #ifdef RAPIDGLM_CUDA_C_API
 // Called under the C API's exclusive application lock, outside worker regions.
 void begin_screen();

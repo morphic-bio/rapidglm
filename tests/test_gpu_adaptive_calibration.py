@@ -32,13 +32,13 @@ class Calibration(unittest.TestCase):
             (int(r["response"]), r["target"], "discovery") for r in counted])
         short, _ = self.execute("prefix", pairs=pairs, seed=43, screen=0,
                                 budgets=[199999], gpu_direct=True, pareto_rule=rule)
-        for label, settings in (("device", {}), ("pinned", {"RAPIDGLM_GPU_CRT_PINNED": "1"}),
+        for label, settings in (("device", {}), ("pageable", {"RAPIDGLM_GPU_CRT_PINNED": "0"}),
                                 ("host", {"RAPIDGLM_GPU_WORKSPACE_MB": "0"}),
                                 ("hidden", {"CUDA_VISIBLE_DEVICES": ""})):
             with self.subTest(label=label), patch.dict(os.environ, settings):
                 rows, log = self.execute(label, **self.plan, pareto_rule=rule)
                 trial = log["gpu_trial"]
-                if label in ("device", "pinned"):
+                if label in ("device", "pageable"):
                     self.assertEqual(trial["crt_draws"], ref["gpu_trial"]["crt_draws"])
                 else:
                     self.assertEqual(trial["mode"], "cpu")

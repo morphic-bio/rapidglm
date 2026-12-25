@@ -27,13 +27,16 @@ inline void plan_device(const Matrix &design, SceptreOptions &o) {
         require(rc == cudaSuccess || rc == cudaErrorMemoryAllocation || unavailable,
                 "cannot query free CUDA memory");
         const auto table = Table::counts + Table::slots(design.rows);
-        const auto worker =
-            sizeof(double) * (crt_tuning.scores + table + (design.cols + 2) * design.rows + 64);
         // Leave headroom for the module, kernels and batched fitting.
         const auto reserve = std::size_t(256) << 20;
         const auto usable = std::min(free, limit);
-        if (rc != cudaSuccess || usable <= reserve ||
-            (usable - reserve) / 3 / worker < static_cast<std::size_t>(o.threads))
+        const auto fits = [&] {
+            const auto worker =
+                sizeof(double) * (crt_tuning.scores + table + (design.cols + 2) * design.rows + 64);
+            return usable > reserve &&
+                   (usable - reserve) / 3 / worker >= static_cast<std::size_t>(o.threads);
+        };
+        if (rc != cudaSuccess || !(fits() || (shrink_batches() && fits())))
             cpu_reason = unavailable ? "no_device" : "insufficient_workspace";
     }
     if (!cpu_reason)

@@ -143,6 +143,13 @@ int main(int argc, char **argv) {
 #ifdef RAPIDGLM_GPU_ADAPTIVE
         gpu_trial::direct_enabled = gpu_direct;
 #endif
+        if (config.count("gpu_large_batch")) {
+            require(command == "sceptre" && gpu_crt,
+                    "gpu_large_batch requires sceptre and RAPIDGLM_GPU=crt");
+#ifdef RAPIDGLM_CUDA_TRIAL
+            gpu_trial::configure_crt(config.get<bool>("gpu_large_batch"));
+#endif
+        }
         require(!tier2 || gpu_crt, "gasperini_tier2 requires RAPIDGLM_GPU=crt");
         const bool train_pareto = config.count("pareto_controls");
         const bool apply_pareto = config.count("pareto_rule");
@@ -941,7 +948,7 @@ int main(int argc, char **argv) {
                 static const std::set<std::string> volatile_keys = {
                     "phase",          "tile",           "threads",        "output",
                     "checkpoint_dir", "parallel_draws", "parallel_pairs", "sampler_cache_mb",
-                    "draw_cache_mb",  "batch_scoring"};
+                    "draw_cache_mb",  "batch_scoring",  "gpu_large_batch"};
                 for (const auto &entry : config)
                     if (!volatile_keys.count(entry.first))
                         flatten(entry.first, entry.second);

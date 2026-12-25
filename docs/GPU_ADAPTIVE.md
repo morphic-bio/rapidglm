@@ -7,7 +7,7 @@ the same. The C, Python and R interfaces do not expose this mode.
 
 ## Run
 
-Build the [CUDA CLI](../README.md#cuda-in-rapidglm-191). Start with a
+Build the [CUDA CLI](../README.md#cuda-in-rapidglm-192). Start with a
 [high-MOI SCEPTRE configuration](CLI.md) containing a count matrix,
 design, assignments, guides, an explicit pair list and a fresh output
 prefix. Add these fields, replacing the example planning values with
@@ -153,6 +153,23 @@ remain separate from this leave-one-fold-out check.
   The default working directory is `<output>.blocks`. Set `block_cache`
   to a different fresh or empty directory if necessary. The default
   `block_width` is `auto`.
+
+## Batch size
+
+The GPU takes up to 64 targets and 1,048,576 scores in a batch and returns
+scores through pinned host memory. This needs 8 MiB of pinned host memory and
+8 MiB of device memory for each thread, and nine times that at most with
+`RAPIDGLM_GPU_CRT=sums`. If the device has too little free memory for it, the
+run returns to the smaller limits below before it considers the CPU.
+
+`"gpu_large_batch": false` restores the limits of earlier versions: 32
+targets, 262,144 scores and ordinary host memory. The draws, the P values and
+the calls are the same with either choice. The option works for every `sceptre`
+run with `RAPIDGLM_GPU=crt`. The variables `RAPIDGLM_GPU_CRT_TARGETS`,
+`RAPIDGLM_GPU_CRT_SCORES` and `RAPIDGLM_GPU_CRT_PINNED` set the three limits
+one by one and take precedence. C, Python and R calls use the larger batches
+too and read the same variables. `gpu_trial` in `.run.json` records the limits
+used.
 
 ## Direct Bernoulli draws for common targets
 

@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.9.2 (2026-12-25)
+
+- Use larger GPU batches for `sceptre` on CUDA by default: up to 64 targets
+  and 1,048,576 scores, returned through pinned host memory. The draws and
+  results stay the same. This includes calls from C, Python and R.
+  `gpu_large_batch: false` in a CLI configuration restores the limits of
+  earlier versions, and so does a device with little free memory. See the
+  [adaptive guide](docs/GPU_ADAPTIVE.md#batch-size).
+- Restore the speed of deep draws in runs with `gpu_direct`, which includes
+  `adaptive_empirical`. Since 1.8.0 the kernel reserved shared memory for
+  common targets in every run, so fewer draws ran at a time. On an RTX 4060
+  the confirmation pass now takes 15% less time. The draws and results stay
+  the same.
+
 ## 1.9.1 (2026-12-24)
 
 - Fix calibrated P values beyond the end of a bounded Pareto fit. Such a pair

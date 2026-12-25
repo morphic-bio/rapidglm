@@ -557,13 +557,16 @@ extern "C" __global__ void projected(Tile tile, const double *records, int n, in
 #ifdef FUSED_CRT
     const unsigned d = blockIdx.x;
     __shared__ double acc[crt_sums];
-    __shared__ unsigned seen[4096];
+    __shared__ __align__(8) unsigned seen[4096];
 #ifdef DIRECT_CRT
     // The fused alias table has no scale. One marks a raw probability vector.
+    // The dense sum borrows the table of seen cells for its partial sums. An
+    // array of its own takes shared memory from the sparse path too, which
+    // then needed 17% more time on an RTX 4060.
     const bool dense = tile.jobs[blockIdx.y].line.scale == 1.;
-    __shared__ double partial[crt_sums * 8];
     if (dense)
-        direct_sum(tile.jobs[blockIdx.y], first + d, records, n, p, acc, partial);
+        direct_sum(tile.jobs[blockIdx.y], first + d, records, n, p, acc,
+                   reinterpret_cast<double *>(seen));
     else
 #endif
         fused_accumulate(tile.jobs[blockIdx.y], first + d, records, n, p, acc, seen);

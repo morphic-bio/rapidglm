@@ -366,7 +366,8 @@ class ApplicationFits(unittest.TestCase):
                 ("alias_philox", None, "right", "0", "262144")):
             with self.subTest(sampler=sampler, side=side):
                 cfg.update(crt_draw=sampler, side=side)
-                _, expected = self.invoke("sceptre", cfg, "compact", crt)
+                small = dict(TARGETS="32", SCORES="262144", PINNED="0")
+                _, expected = self.invoke("sceptre", cfg, "compact", crt, tuning=small)
                 options = dict(TARGETS="64", SCORES=capacity, PINNED=pinned, COUNTS="1")
                 rec, actual = self.invoke("sceptre", cfg, "compact", crt, tuning=options)
                 self.assertEqual(expected, actual)

@@ -56,6 +56,51 @@ class AdaptiveEmpirical(unittest.TestCase):
             for key in ("response", "target", "draws", "p_value", "adjusted_p"):
                 self.assertEqual(a[key], b[key])
 
+    def test_large_batch(self):
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("RAPIDGLM_GPU_CRT")}
+        names = ("target_limit", "score_limit", "pinned_results")
+        fixed = dict(gpu_direct=True, budgets=[199999], screen=0)
+        shared = dict(approximation="skew_normal", fit_check="ks")
+        with patch.dict(os.environ, clean, clear=True):
+            for label, options in (("adaptive", self.plan), ("fixed", fixed), ("shared", shared)):
+                with self.subTest(label=label):
+                    a, small = self.execute(label, gpu_large_batch=False, **options)
+                    b, large = self.execute(label + "Large", **options)
+                    self.assertEqual(a, b)
+                    self.assertEqual([small["gpu_trial"][k] for k in names], [32, 262144, False])
+                    self.assertEqual([large["gpu_trial"][k] for k in names], [64, 1048576, True])
+                    self.assertEqual(small["gpu_trial"]["crt_draws"],
+                                     large["gpu_trial"]["crt_draws"])
+                    if label == "adaptive":
+                        whole = b
+                        self.assertLess(large["gpu_trial"]["batches"],
+                                        small["gpu_trial"]["batches"])
+                        for suffix in ("screen.bin", "plan.tsv", "route.tsv", "million.tsv"):
+                            x, y = ((self.data.root / f"{n}.{suffix}").read_text(
+                                encoding="latin-1") for n in ("adaptive", "adaptiveLarge"))
+                            if suffix == "plan.tsv":  # leave out the measured time
+                                x, y = ([v for k, v in zip(*(r.split("\t") for r in s.splitlines()))
+                                         if k != "first_seconds"] for s in (x, y))
+                            self.assertEqual(x, y)
+            # A variable that is set takes precedence.
+            with patch.dict(os.environ, RAPIDGLM_GPU_CRT_TARGETS="32"):
+                _, rec = self.execute("mixedLimits", **fixed)
+            self.assertEqual([rec["gpu_trial"][k] for k in names], [32, 1048576, True])
+            # With little device memory the limits go down before the CPU takes over.
+            with patch.dict(os.environ, RAPIDGLM_GPU_WORKSPACE_MB="285"):
+                rows, rec = self.execute("tight", **self.plan)
+                self.assertEqual(rows, whole)
+                self.assertEqual(rec["gpu_trial"]["mode"], "crt")
+                self.assertEqual([rec["gpu_trial"][k] for k in names], [32, 262144, False])
+                with patch.dict(os.environ, RAPIDGLM_GPU_CRT_SCORES="1048576"):
+                    _, rec = self.execute("tightHost", **self.plan)
+                self.assertEqual(rec["gpu_trial"]["fallback"], "insufficient_workspace")
+            # The option needs the CUDA path.
+            os.environ.pop("RAPIDGLM_GPU")
+            proc, _, _ = self.data.sceptre_run("largeHost", self.cfg, gpu_large_batch=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("gpu_large_batch requires", proc.stderr)
+
     def test_cpu_workspace_fallback(self):
         for label, options in (("adaptive", self.plan),
                                ("fixed", dict(gpu_direct=True, budgets=[9999], screen=0))):

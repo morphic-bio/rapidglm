@@ -4,6 +4,7 @@ Run python3 tests/test_gpu_shared_draws.py build/rapidglm on a CUDA build with
 both trial options."""
 import json
 import unittest
+from unittest.mock import patch
 
 import test_cli
 import test_gpu_fits
@@ -106,6 +107,12 @@ class SharedDraws(unittest.TestCase):
                 rec, rows = self.gpu.invoke("sceptre", tiled, "compact")
                 self.assertTrue(rec["reuse_draws"])
                 self.gpu.compare(expected, rows)
+        # The batch size changes no result, so a run with another one takes the finished tiles.
+        with patch.dict(test_gpu_fits.os.environ, RAPIDGLM_GPU="crt", RAPIDGLM_GPU_FIT="compact"):
+            proc, again, rec = self.data.sceptre_run("resumed", tiled, gpu_large_batch=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(rec["gpu_trial"]["batches"], 0)
+        self.gpu.compare(rows, again)
 
     def test_dense_targets_share_draws_on_the_cpu(self):
         # Too dense for the sparse samplers: both devices take the same CPU path.

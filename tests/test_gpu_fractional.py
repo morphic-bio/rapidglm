@@ -47,13 +47,15 @@ class FractionalCUDA(unittest.TestCase):
         return rows, rec
 
     def test_all_ones_and_batches(self):
-        # A budget larger than the default device buffer also checks the draw offset.
+        # A budget larger than the device buffer also checks the draw offset.
         pairs = self.data.pairs_file("large.tsv", [(2, "T1", "discovery"), (3, "T3", "discovery")])
-        opts = dict(budgets=[270001], screen=0, pairs=pairs)
-        reference, _ = self.execute("binary", False, fractional_assignments=False, **opts)
-        one, rec = self.execute("unit", **opts)
-        self.assertGreaterEqual(rec["gpu_trial"]["batches"], 4)
-        self.assertEqual(reference, one)
+        for draws, limits in ((270001, dict(gpu_large_batch=False)), (1050001, {})):
+            with self.subTest(draws=draws):
+                opts = dict(budgets=[draws], screen=0, pairs=pairs)
+                reference, _ = self.execute("binary", False, fractional_assignments=False, **opts)
+                one, rec = self.execute("unit", **limits, **opts)
+                self.assertEqual(rec["gpu_trial"]["batches"], 4)
+                self.assertEqual(reference, one)
 
     def test_projection_and_calibration(self):
         rng = random.Random(732)
