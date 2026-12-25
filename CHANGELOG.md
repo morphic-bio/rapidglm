@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.9.3
+## 1.9.3 (2026-12-25)
 
 - Fit the effects (`log2fc`, `log2fc_se`) of `sceptre` discoveries on the GPU
   in batches, in the CLI, C, Python and R. Before, only a separate benchmark
