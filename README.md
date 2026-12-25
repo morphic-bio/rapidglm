@@ -38,8 +38,11 @@ Peak memory fell from 301.9 GiB to 38.8 GiB, a **7.8-fold reduction**.
 [Benchmark settings and agreement](docs/GPU_CRT.md) ·
 [Adaptive whole-screen benchmark](benchmarks/gpu_newton/adaptive_projection/README.md)
 
-## CUDA in RapidGLM 1.9.2
+## CUDA in RapidGLM 1.9.3
 
+- **Model fits on the GPU by default.** `RAPIDGLM_GPU=crt` now also runs the
+  [guide assignment, null and effect fits](docs/GPU_CRT.md#model-fits-on-the-gpu)
+  on the GPU, for any number of design columns up to seven.
 - **Shared draws.** The pairs of a target can share their draws on the GPU, as
   on the CPU. With `fit_check="ks"` this follows
   [SCEPTRE's scheme](docs/GPU_CRT.md#shared-draws-and-the-ks-check) from the CLI,
@@ -253,9 +256,10 @@ CUDA packages, source archive and SHA-256 checksums. Release notes are in
 ## Building
 
 Requires CMake, a C++17 compiler, Boost, LAPACKE and a BLAS/LAPACK implementation;
-OpenMP is optional. On Debian/Ubuntu the numerical development packages are
-`liblapacke-dev` and `libopenblas-pthread-dev`. Without them, `scripts/ci.sh` uses
-packages unpacked under `validation/local-data/numerical-deps` (or
+OpenMP is optional. GCC 12 or later is recommended, because GCC 11 builds of the
+same source ran slower in our screens. On Debian/Ubuntu the numerical development
+packages are `liblapacke-dev` and `libopenblas-pthread-dev`. Without them,
+`scripts/ci.sh` uses packages unpacked under `validation/local-data/numerical-deps` (or
 `RAPIDGLM_DEPS_ROOT`); `BUILD_DIR` selects the build directory. R and Python are
 only needed for the bindings and the independent validation harnesses. The public
 headers link these numerical libraries through the exported `rapidglm::rapidglm`

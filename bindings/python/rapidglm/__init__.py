@@ -16,7 +16,7 @@ from .capi import bulk_de, cuda_available, edger_ql, fit_batch, library_version,
 
 __all__ = ["bulk_de", "cuda_available", "edger_ql", "sceptre", "sceptre_grid", "scan", "qtl", "fit_batch", "fit", "library_version",
            "special"]
-__version__ = "1.9.2"
+__version__ = "1.9.3"
 
 
 def fit(
