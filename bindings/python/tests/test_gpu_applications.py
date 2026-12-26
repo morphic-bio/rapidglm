@@ -1,5 +1,6 @@
 """Run with the GPU C library and a matching CLI as argv[1]."""
 from concurrent.futures import ThreadPoolExecutor
+import ctypes
 import os
 import unittest
 from unittest.mock import patch
@@ -44,6 +45,21 @@ class ApplicationGPU(unittest.TestCase):
         dds.device = "cpu"
         dds.deseq2()
         self.assertEqual(dds.uns["device_used"], "cpu")
+
+    def test_calls_after_an_error_left_on_the_thread(self):
+        # The copy of the CUDA runtime that the library loaded.
+        with open("/proc/self/maps") as maps:
+            path = next((line.split()[-1] for line in maps if "libcudart" in line), None)
+        if path is None:
+            self.skipTest("the library has its own copy of the CUDA runtime")
+        runtime = ctypes.CDLL(path)
+        x, y = self.inputs.bulk_data()
+        for f in (rapidglm.bulk_de, rapidglm.edger_ql):
+            expected = f(x, y, device="cuda")
+            block = ctypes.c_void_p()
+            self.assertNotEqual(runtime.cudaMalloc(ctypes.byref(block), ctypes.c_size_t(1 << 50)), 0)
+            self.assertNotEqual(runtime.cudaPeekAtLastError(), 0)
+            pd.testing.assert_frame_equal(f(x, y, device="cuda"), expected)
 
     def test_qtl_switching_devices_and_families(self):
         data = self.inputs.qtl_data(n=160, per_gene=18)

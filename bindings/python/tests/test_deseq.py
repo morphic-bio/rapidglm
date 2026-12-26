@@ -111,6 +111,23 @@ class Deseq(unittest.TestCase):
             self.assertTrue(same(ds.results_df["padj"], expected["padj"]), (alpha, independent))
         self.assertEqual(len(dds._fits), 3)
 
+    def test_changed_settings_fit_again(self):
+        counts, metadata = data()
+        arguments = dict(counts=counts, metadata=metadata, design="~condition", quiet=True)
+        dds = DeseqDataSet(**arguments)
+        dds.deseq2()
+        for name, value in (("fit_type", "mean"), ("min_mu", 5.0), ("max_disp", 0.01)):
+            setattr(dds, name, value)
+            arguments[name] = value
+            dds.deseq2()
+            fresh = DeseqDataSet(**arguments)
+            fresh.deseq2()
+            self.assertTrue(same(dds.var["dispersions"], fresh.var["dispersions"]), name)
+            self.assertEqual(len(dds._fits), len(arguments) - 3)
+        dds.n_processes = 2
+        dds.deseq2()
+        self.assertEqual(len(dds._fits), len(arguments) - 3)
+
     def test_shrinkage_filters_and_errors(self):
         counts, metadata = data(seed=5)
         dds = DeseqDataSet(counts=counts, metadata=metadata, design="~condition", quiet=True,

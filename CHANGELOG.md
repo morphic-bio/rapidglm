@@ -2,17 +2,38 @@
 
 ## 1.9.4 (2026-12-26)
 
+- Fix wrong permutation P values in the GPU QTL scan of counts
+  (`RAPIDGLM_GPU=nb`, and the CUDA device in C, Python and R). When the GPU
+  could not select variants for a gene, the scan scored all of its variants but
+  took their number from a buffer that could still have the size of an earlier,
+  larger gene. This happened for every gene with one to three variants, and for
+  other genes when at least half of the variants were kept or a refit was
+  ill-conditioned. `permutation_p`, `beta_p` and the fitted beta parameters of
+  such genes could be wrong; nominal results were not affected. Versions 1.8.0
+  to 1.9.3 have the fault. CPU scans and Gaussian GPU scans do not.
+- Fix `sceptre` in C++ programs that are built with the GPU fits and call it
+  several times with different designs. A later call could compute its null
+  scores with the design of an earlier one, which changes P values. The CLI, C,
+  Python and R are not affected. Versions 1.8.0 to 1.9.3 have the fault.
+- A CUDA call that ran out of device memory no longer makes the next CUDA
+  `bulk_de` or `edger_ql` call of the same process fail with "out of memory".
+- `adaptive_empirical` runs with CRT samplers that do not fit `sampler_cache_mb`
+  finish with a warning. They stopped with "incomplete block" before.
+- In Python, `DeseqDataSet.deseq2()` fits again after a setting such as
+  `min_mu` or `fit_type` was changed on the object.
 - Use the faster CPU routines for weighted products, covariance matrices and
-  binary models in every build, on x86-64 processors with AVX2. Until now they
-  needed the build option `RAPIDGLM_NEWTON_TRIAL`, which was off by default and
-  in the released archives, although the published GPU benchmarks used it. The
-  option is gone.
+  binary models in every build. The products and covariance matrices need an
+  x86-64 processor with AVX2; the forms for six design columns run on any
+  processor. Until now all of them needed the build option
+  `RAPIDGLM_NEWTON_TRIAL`, which was off by default and in the released
+  archives, although the published GPU benchmarks used it. The option is gone.
 - Use AVX2 for the step that removes the covariates from each phenotype before
   a GPU QTL scan of counts. The compiled loop could take twice as long in one
   build as in another.
-- Results of builds with the default compiler options stay the same to the last
-  bit. With options that allow fused multiply-adds, such as `-march=native`, the
-  last digits of a QTL result can change.
+- Apart from the fixes above, results of builds with the default compiler options
+  stay the same to the last bit. With options that allow fused multiply-adds,
+  such as `-march=native`, last digits can change, and the beta-approximated
+  P values of a QTL scan slightly more (up to 0.0004 in our tests).
 
 ## 1.9.3 (2026-12-25)
 

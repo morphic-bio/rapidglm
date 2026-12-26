@@ -145,6 +145,20 @@ class Trial(unittest.TestCase):
         cfg.update(family="nb", window=750000, permutations=103, seed=7)
         self.compare("nb", "qtl", cfg, ".cis.tsv")
 
+    def test_genes_with_few_variants_after_a_larger_one(self):
+        # A gene with up to three variants is always scored in full. Its worker's
+        # buffer still has the size of the 17 variants of the first gene.
+        cfg = self.data.qtl_inputs(n=160, genes=6, per_gene=17)
+        keep = [17 * g + k for g, m in enumerate((17, 1, 2, 3, 5, 9)) for k in range(m)]
+        bim = self.data.root / "geno.bim"
+        lines = bim.read_text().splitlines(keepends=True)
+        bim.write_text("".join(lines[v] for v in keep))
+        bed = self.data.root / "geno.bed"
+        data = bed.read_bytes()
+        bed.write_bytes(data[:3] + b"".join(data[3 + 40 * v:43 + 40 * v] for v in keep))
+        cfg.update(family="nb", window=250000, permutations=103, seed=7)
+        self.compare("nb", "qtl", cfg, ".cis.tsv")
+
     def test_tied_variants_with_separate_refits(self):
         # Make all variants identical to the first one, including its missing
         # call. The interval screen must keep the ties for full rescoring.

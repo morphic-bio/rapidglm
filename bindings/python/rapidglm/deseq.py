@@ -274,8 +274,9 @@ class DeseqDataSet:
                 coefficient, contrast = int(unit[0]), None
         if contrast is None and coefficient is None:
             coefficient = x.shape[1] - 1
+        options = self._options()
         key = (
-            self.device,
+            tuple(v for k, v in options.items() if k != "threads"),
             None if contrast is None else tuple(contrast),
             coefficient,
             bool(cooks_filter),
@@ -291,7 +292,7 @@ class DeseqDataSet:
                 cooks_filter=cooks_filter,
                 independent_filtering=independent_filter,
                 lfc_shrink=lfc_shrink,
-                **self._options(),
+                **options,
             )
             result.attrs["alpha"], result.attrs["independent_filter"] = alpha, independent_filter
             self._fits[key] = result

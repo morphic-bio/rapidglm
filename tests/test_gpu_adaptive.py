@@ -56,6 +56,16 @@ class AdaptiveEmpirical(unittest.TestCase):
             for key in ("response", "target", "draws", "p_value", "adjusted_p"):
                 self.assertEqual(a[key], b[key])
 
+    def test_samplers_over_the_cache_budget(self):
+        rows, rec = self.execute("cached", **self.plan)
+        self.assertEqual(rec["samplers"]["targets_rebuilt_per_pair"], 0)
+        cfg = dict(self.plan, sampler_cache_mb=0)
+        proc, again, rec = self.data.sceptre_run("rebuilt", self.cfg, **cfg)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(again, rows)
+        self.assertEqual(rec["samplers"]["targets_rebuilt_per_pair"], 3)
+        self.assertIn("raise sampler_cache_mb\n", proc.stderr)
+
     def test_large_batch(self):
         clean = {k: v for k, v in os.environ.items() if not k.startswith("RAPIDGLM_GPU_CRT")}
         names = ("target_limit", "score_limit", "pinned_results")

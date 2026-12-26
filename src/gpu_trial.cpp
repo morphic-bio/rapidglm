@@ -80,8 +80,10 @@ std::atomic<std::uint64_t> empirical_pairs{0}, screen_stops{0}, result_bytes{0};
 #define CHECK_GPU(expr)                                                                            \
     do {                                                                                           \
         const auto rc = (expr);                                                                    \
-        if (rc != 0)                                                                               \
+        if (rc != 0) {                                                                             \
+            cudaGetLastError(); /* or the next kernel launch reports it again */                   \
             throw std::runtime_error(#expr " failed, code " + std::to_string(int(rc)));            \
+        }                                                                                          \
     } while (false)
 
 constexpr const char *source =
@@ -261,7 +263,7 @@ struct Worker {
     int observations = 0;
 #ifdef RAPIDGLM_GPU_FITS
     Buffer<double> design, residuals, working;
-    const double *common = nullptr;
+    std::uint64_t common = 0;
 #endif
     Buffer<DrawKey> keys;
     Buffer<DeviceLine> lines;
@@ -318,6 +320,9 @@ const Module &module() {
 #endif
 } // namespace
 #ifdef RAPIDGLM_CUDA_C_API
+void clear_error() noexcept {
+    cudaGetLastError();
+}
 void begin_screen() {
     CHECK_GPU(cudaSetDevice(0));
     CHECK_GPU(cudaFree(nullptr));
@@ -807,12 +812,16 @@ const Vector &screen(const Matrix &x, const std::vector<const FitResult *> &null
 #ifdef RAPIDGLM_GPU_FITS
 // Each SCEPTRE call has one immutable common design. Each worker uploads
 // it at most once. Only two vectors per response then cross the PCIe bus.
-void compact_response(const Matrix &x, const FitResult &fit) {
+std::uint64_t next_design() {
+    static std::atomic<std::uint64_t> last{0};
+    return ++last;
+}
+void compact_response(std::uint64_t design, const Matrix &x, const FitResult &fit) {
     auto &w = worker();
     int n = x.rows, p = x.cols;
-    if (w.common != x.values.data()) {
+    if (w.common != design) {
         w.design.send(x.values.data(), x.values.size(), w.stream);
-        w.common = x.values.data();
+        w.common = design;
     }
     w.observations = n;
     w.residuals.send(fit.score_residuals.data(), n, w.stream);

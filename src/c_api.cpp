@@ -277,9 +277,10 @@ struct ApplicationExecution {
         require(cuda || device != RAPIDGLM_DEVICE_CUDA,
                 "CUDA requires a RAPIDGLM_CUDA_C_API build and CUDA device 0");
 #ifdef RAPIDGLM_CUDA_C_API
-        if (cuda)
+        if (cuda) {
             gpu_lock = std::unique_lock<std::shared_mutex>(application_mutex);
-        else
+            gpu_trial::clear_error();
+        } else
             cpu_lock = std::shared_lock<std::shared_mutex>(application_mutex);
 #endif
     }

@@ -189,7 +189,9 @@ __attribute__((target("avx2"))) inline double inverse_avx2(const Matrix &l, cons
             for (std::size_t i = 0; i < p; ++i)
                 for (int j = 0; j < 8; ++j)
                     sums[j] += std::abs(tmp[i * 8 + j]);
-            norm = std::max(norm, *std::max_element(sums, sums + width));
+            // In column order, as in the scalar path, which passes over a NaN.
+            for (std::size_t j = 0; j < width; ++j)
+                norm = std::max(norm, sums[j]);
         }
     }
     return norm;

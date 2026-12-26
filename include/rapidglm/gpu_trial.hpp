@@ -33,6 +33,9 @@ void configure_crt(bool large_batch = true);
 // memory. Return to the smaller limits, unless a variable sets the scores.
 bool shrink_batches();
 #ifdef RAPIDGLM_CUDA_C_API
+// Drops an error that earlier work left on the calling thread, in this library or
+// in another user of the same CUDA runtime.
+void clear_error() noexcept;
 // Called under the C API's exclusive application lock, outside worker regions.
 void begin_screen();
 void end_screen() noexcept;
@@ -83,7 +86,10 @@ bool fit_allowed(const Matrix &x, const FitOptions &o);
 std::vector<FitResult> fit_nulls(const Matrix &x, const FitOptions &o, const Vector &packed,
                                  const Vector &offsets, bool conditional);
 void rejected_fit();
-void compact_response(const Matrix &x, const FitResult &fit);
+// Each worker keeps the design of one call on the device. A call takes a new
+// number, because a later call can hold another design at the same address.
+std::uint64_t next_design();
+void compact_response(std::uint64_t design, const Matrix &x, const FitResult &fit);
 double compact_statistic(const Matrix &x, const FitResult &fit,
                          const BinaryScoreWorkspace &workspace,
                          const std::vector<std::size_t> &selected);

@@ -734,8 +734,10 @@ int main(int argc, char **argv) {
                     std::cerr << "warning: the CRT samplers of " << rebuilt
                               << " target(s) did not fit sampler_cache_mb (" << sampler_cache_mb
                               << ") and were rebuilt for every pair, which is slow; raise "
-                                 "sampler_cache_mb, or use checkpoint_dir without tile sizes, "
-                                 "which splits the targets into blocks that fit\n";
+                                 "sampler_cache_mb"
+                              << (adaptive ? "\n"
+                                           : ", or use checkpoint_dir without tile sizes, which "
+                                             "splits the targets into blocks that fit\n");
             };
             if (config.count("reuse_draws"))
                 o.reuse_draws = config.get<bool>("reuse_draws");

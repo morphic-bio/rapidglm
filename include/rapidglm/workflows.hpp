@@ -1510,6 +1510,9 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     std::vector<std::unique_ptr<FitResult>> effect_starts(
         o.effect_fits == EffectFits::all ? 0 : tasks.size());
     Matrix common_design = subset_rows(design, cells);
+#ifdef RAPIDGLM_GPU_FITS
+    const auto device_design = gpu_trial::next_design();
+#endif
     // CUDA generates every draw from its key, so pairs of a target that share
     // a stream need no stored draws. The host stores them only for its own
     // scoring. A pair that the device cannot take still finds them on first use.
@@ -2630,7 +2633,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                         flush_gpu();
 #ifdef RAPIDGLM_GPU_FITS
                         if (context->compact_binary.get() == &w)
-                            gpu_trial::compact_response(common_design, context->common_fit);
+                            gpu_trial::compact_response(device_design, common_design,
+                                                        context->common_fit);
                         else
 #endif
                             gpu_trial::response(w.cells.data(), w.observations(), w.stride);

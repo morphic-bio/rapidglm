@@ -243,7 +243,7 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
     initial.resampling.budgets = {budget};
     initial.resampling.confirm = 0;
     initial.effect_fits = EffectFits::none;
-    std::size_t m = 0, fits = 0, failed = 0, cached = 0;
+    std::size_t m = 0, fits = 0, failed = 0, cached = 0, rebuilt = 0;
     std::ofstream failures(prefix + ".failed.tsv");
     failures << "index\tresponse\ttarget\tstatus\n";
     std::uint64_t draws = 0;
@@ -260,8 +260,8 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
         auto answer = sceptre(design, counts, assignments, guides, panel, qc, initial);
         fits += answer.null_fits;
         cached += answer.samplers_cached;
-        require(answer.tests.size() == idx.size() && !answer.samplers_rebuilt,
-                "adaptive_empirical incomplete block");
+        rebuilt += answer.samplers_rebuilt;
+        require(answer.tests.size() == idx.size(), "adaptive_empirical incomplete block");
         for (std::size_t l = 0; l < idx.size(); ++l) {
             auto i = idx[l];
             const auto &r = answer.tests[l];
@@ -399,6 +399,9 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
     result.pairs_passing_qc[0] = m;
     result.null_fits += fits;
     result.samplers_cached += cached;
+    // Both passes rebuild the sampler of a promoted target, so do not add them. The
+    // count can be too low by the targets that have control pairs only.
+    result.samplers_rebuilt = std::max(result.samplers_rebuilt, rebuilt);
     std::cerr << "FINISH rejections " << result.discovery_rejections << " elapsed " << elapsed()
               << std::endl;
     plan = {};

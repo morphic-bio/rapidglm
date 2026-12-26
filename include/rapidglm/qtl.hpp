@@ -1384,7 +1384,10 @@ inline CisQtlResult cis_qtl(const Matrix &design, const Responses &responses,
 #ifdef RAPIDGLM_CUDA_TRIAL
             if (device && !regular.empty()) {
                 scored_g = &gpu_trial::screen(design, regular, factors, g, m);
-                scored_m = scored_g->size() / n;
+                // g itself comes back when the screen cannot select. Its
+                // buffer can hold more than this gene's m variants.
+                if (scored_g != &g)
+                    scored_m = scored_g->size() / n;
                 detail::pack_operand(scored_g->data(), n, scored_m, 8, w.packed_genotypes);
             }
 #endif

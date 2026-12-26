@@ -662,4 +662,34 @@ BOOST_AUTO_TEST_CASE(avx2_products_and_inverse_columns) {
         BOOST_TEST(detail::inverse_avx2(factor.l, factor.scale, nullptr) == norm);
     }
 }
+
+BOOST_AUTO_TEST_CASE(avx2_condition_estimate_passes_over_overflowed_columns) {
+    if (!vmath::avx2_active())
+        return;
+    // Pivots of 1e-6 overflow the first columns of the inverse to NaN and leave
+    // the last ones finite. The first column of each block must not hide the rest.
+    const std::size_t p = 29;
+    Matrix identity(p, p);
+    for (std::size_t i = 0; i < p; ++i)
+        identity(i, i) = 1;
+    detail::Cholesky factor(identity);
+    for (std::size_t i = 1; i < p; ++i) {
+        factor.l(i, i - 1) = 1;
+        factor.l(i, i) = 1e-6;
+    }
+    double norm = 0;
+    bool overflowed = false;
+    for (std::size_t c = 0; c < p; ++c) {
+        Vector unit(p);
+        unit[c] = 1;
+        factor.substitute(unit);
+        double sum = 0;
+        for (double v : unit)
+            sum += std::abs(v);
+        overflowed |= std::isnan(sum);
+        norm = std::max(norm, sum);
+    }
+    BOOST_TEST(overflowed);
+    BOOST_TEST(detail::inverse_avx2(factor.l, factor.scale, nullptr) == norm);
+}
 #endif
