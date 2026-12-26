@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.9.4 (unreleased)
+## 1.9.4 (2026-12-26)
 
 - Use the faster CPU routines for weighted products, covariance matrices and
   binary models in every build, on x86-64 processors with AVX2. Until now they
