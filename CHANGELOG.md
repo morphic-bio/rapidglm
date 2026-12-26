@@ -6,10 +6,13 @@
   binary models in every build, on x86-64 processors with AVX2. Until now they
   needed the build option `RAPIDGLM_NEWTON_TRIAL`, which was off by default and
   in the released archives, although the published GPU benchmarks used it. The
-  option is gone. Results stay the same to the last bit.
+  option is gone.
 - Use AVX2 for the step that removes the covariates from each phenotype before
   a GPU QTL scan of counts. The compiled loop could take twice as long in one
-  build as in another. Results stay the same to the last bit.
+  build as in another.
+- Results of builds with the default compiler options stay the same to the last
+  bit. With options that allow fused multiply-adds, such as `-march=native`, the
+  last digits of a QTL result can change.
 
 ## 1.9.3 (2026-12-25)
 
