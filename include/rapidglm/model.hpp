@@ -150,11 +150,12 @@ struct FitResult {
     }
 };
 namespace detail {
-#if defined(RAPIDGLM_NEWTON_TRIAL) && defined(RAPIDGLM_VMATH_AVX2)
+#ifdef RAPIDGLM_VMATH_AVX2
 // The inverse norm and the final covariance solve against every column of I.
-// Eight right-hand sides at a time preserve the order within each solve.
-__attribute__((target("avx2"))) inline double trial_inverse(const Matrix &l, const Vector &scale,
-                                                            Matrix *output) {
+// Eight right-hand sides at a time preserve the order within each solve, so
+// the values are those of the scalar path.
+__attribute__((target("avx2"))) inline double inverse_avx2(const Matrix &l, const Vector &scale,
+                                                           Matrix *output) {
     const auto p = l.rows;
     Vector tmp(p * 8);
     double norm = 0;
@@ -198,7 +199,7 @@ __attribute__((target("avx2"))) inline double trial_inverse(const Matrix &l, con
 // A vector straddling the diagonal may also fill upper-triangle entries,
 // which are replaced at the end.
 template <std::size_t fixed = 0>
-__attribute__((target("avx2"))) inline Matrix trial_crossprod(const Matrix &x, const Vector &w) {
+__attribute__((target("avx2"))) inline Matrix crossprod_avx2(const Matrix &x, const Vector &w) {
     const auto p = fixed ? fixed : x.cols;
     Matrix a(p, p);
     std::size_t i = 0;
@@ -339,9 +340,9 @@ struct Cholesky {
             ok = true;
             if (!condition)
                 return;
-#if defined(RAPIDGLM_NEWTON_TRIAL) && defined(RAPIDGLM_VMATH_AVX2)
+#ifdef RAPIDGLM_VMATH_AVX2
             if (p >= small && vmath::avx2_active()) {
-                rcond = 1 / (norm * trial_inverse(l, scale, nullptr));
+                rcond = 1 / (norm * inverse_avx2(l, scale, nullptr));
                 return;
             }
 #endif
@@ -396,9 +397,9 @@ struct Cholesky {
         const auto p = scale.size();
         if (in_house(p)) {
             Matrix a(p, p);
-#if defined(RAPIDGLM_NEWTON_TRIAL) && defined(RAPIDGLM_VMATH_AVX2)
+#ifdef RAPIDGLM_VMATH_AVX2
             if (p >= small && vmath::avx2_active())
-                trial_inverse(l, scale, &a);
+                inverse_avx2(l, scale, &a);
             else
 #endif
             {
@@ -587,9 +588,9 @@ inline Matrix crossprod(const Matrix &x, const Vector &w) {
     if (openblas_trial::active)
         return openblas_trial::crossprod(x, w);
 #endif
-#if defined(RAPIDGLM_NEWTON_TRIAL) && defined(RAPIDGLM_VMATH_AVX2)
+#ifdef RAPIDGLM_VMATH_AVX2
     if (x.cols >= 4 && vmath::avx2_active())
-        return x.cols == 6 ? trial_crossprod<6>(x, w) : trial_crossprod(x, w);
+        return x.cols == 6 ? crossprod_avx2<6>(x, w) : crossprod_avx2(x, w);
 #endif
     const std::size_t n = x.rows, p = x.cols;
     Matrix a(p, p);
@@ -686,7 +687,6 @@ inline Vector xtv(const Matrix &x, const Vector &v) {
     if (openblas_trial::active)
         return openblas_trial::gemv(x, v, true);
 #endif
-#ifdef RAPIDGLM_NEWTON_TRIAL
     // Specialize the common six-column case without reordering the row sums.
     if (x.cols == 6) {
         double sum[6]{};
@@ -695,7 +695,6 @@ inline Vector xtv(const Matrix &x, const Vector &v) {
                 sum[j] += x.values[6 * i + j] * v[i];
         return Vector(sum, sum + 6);
     }
-#endif
     Vector r(x.cols);
     for (std::size_t i = 0; i < x.rows; ++i)
         for (std::size_t j = 0; j < x.cols; ++j)
@@ -849,7 +848,6 @@ inline void exp_means(Vector &eta) {
 }
 inline Vector means(const Matrix &x, const Vector &beta, const Vector &offset, Family family,
                     const SparseRows *rows = nullptr) {
-#ifdef RAPIDGLM_NEWTON_TRIAL
     if (family == Family::binomial && x.cols == 6 && (!rows || !rows->sparse)) {
         Vector result(x.rows);
         for (std::size_t i = 0; i < x.rows; ++i) {
@@ -860,7 +858,6 @@ inline Vector means(const Matrix &x, const Vector &beta, const Vector &offset, F
         }
         return result;
     }
-#endif
     auto mu = matvec(x, beta, rows);
     const bool log_link = family == Family::poisson || family == Family::negative_binomial;
     for (std::size_t i = 0; i < mu.size(); ++i)
@@ -1050,7 +1047,6 @@ struct CountTerms {
 inline double likelihood(const Vector &y, const Vector &mu, const Vector &a, Family f, double theta,
                          const CountTerms &terms) {
     long double ll = 0, log_theta_weight = 0;
-#ifdef RAPIDGLM_NEWTON_TRIAL
     // Binary assignment models need only the log of the observed outcome.
     if (f == Family::binomial) {
         for (std::size_t i = 0; i < y.size(); ++i) {
@@ -1068,7 +1064,6 @@ inline double likelihood(const Vector &y, const Vector &mu, const Vector &a, Fam
         }
         return static_cast<double>(ll);
     }
-#endif
     for (std::size_t i = 0; i < y.size(); ++i)
         if (a[i] > 0) {
             const double m = mu[i], v = y[i];

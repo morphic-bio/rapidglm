@@ -38,7 +38,7 @@ Peak memory fell from 301.9 GiB to 38.8 GiB, a **7.8-fold reduction**.
 [Benchmark settings and agreement](docs/GPU_CRT.md) ·
 [Adaptive whole-screen benchmark](benchmarks/gpu_newton/adaptive_projection/README.md)
 
-## CUDA in RapidGLM 1.9.3
+## CUDA in RapidGLM 1.9.4
 
 - **Model fits on the GPU by default.** `RAPIDGLM_GPU=crt` now also runs the
   [guide assignment, null and effect fits](docs/GPU_CRT.md#model-fits-on-the-gpu)
@@ -67,8 +67,7 @@ when using the Python or R bindings from the matching source archive.
 
 To build from source, install the [CPU build dependencies](#building) and
 CUDA Toolkit 12. The example targets the three GPUs above. Choose the
-architecture for your GPU. The optional CPU optimizations used in the
-benchmarks can be enabled with `-DRAPIDGLM_NEWTON_TRIAL=ON`.
+architecture for your GPU.
 
 ```sh
 cmake -S . -B build-gpu -DCMAKE_BUILD_TYPE=Release \

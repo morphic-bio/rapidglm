@@ -615,8 +615,8 @@ BOOST_AUTO_TEST_CASE(six_column_assignment_products_and_fitted_probabilities) {
         BOOST_TEST(mu[i] == detail::mean_link(eta[i] + offset[i], Family::binomial));
 }
 
-#if defined(RAPIDGLM_NEWTON_TRIAL) && defined(RAPIDGLM_VMATH_AVX2)
-BOOST_AUTO_TEST_CASE(newton_trial_products_and_inverse_columns) {
+#ifdef RAPIDGLM_VMATH_AVX2
+BOOST_AUTO_TEST_CASE(avx2_products_and_inverse_columns) {
     if (!vmath::avx2_active())
         return;
     std::mt19937 rng(17);
@@ -646,7 +646,7 @@ BOOST_AUTO_TEST_CASE(newton_trial_products_and_inverse_columns) {
         if (!detail::Cholesky::in_house(p))
             continue;
         Matrix inv(p, p);
-        detail::trial_inverse(factor.l, factor.scale, &inv);
+        detail::inverse_avx2(factor.l, factor.scale, &inv);
         double norm = 0;
         for (std::size_t j = 0; j < p; ++j) {
             Vector unit(p);
@@ -659,7 +659,7 @@ BOOST_AUTO_TEST_CASE(newton_trial_products_and_inverse_columns) {
             }
             norm = std::max(norm, sum);
         }
-        BOOST_TEST(detail::trial_inverse(factor.l, factor.scale, nullptr) == norm);
+        BOOST_TEST(detail::inverse_avx2(factor.l, factor.scale, nullptr) == norm);
     }
 }
 #endif

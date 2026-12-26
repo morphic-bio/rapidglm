@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.4 (unreleased)
+
+- Use the faster CPU routines for weighted products, covariance matrices and
+  binary models in every build, on x86-64 processors with AVX2. Until now they
+  needed the build option `RAPIDGLM_NEWTON_TRIAL`, which was off by default and
+  in the released archives, although the published GPU benchmarks used it. The
+  option is gone. Results stay the same to the last bit.
+
 ## 1.9.3 (2026-12-25)
 
 - Fit the effects (`log2fc`, `log2fc_se`) of `sceptre` discoveries on the GPU

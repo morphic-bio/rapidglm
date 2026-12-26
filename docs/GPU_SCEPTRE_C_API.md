@@ -14,8 +14,7 @@ CUDA 12 toolkit with nvcc, NVRTC, cuBLAS and the NVIDIA driver.
 
 ```sh
 cmake -S . -B build-gpu -DCMAKE_BUILD_TYPE=Release \
-  -DRAPIDGLM_CUDA_C_API=ON -DCMAKE_CUDA_ARCHITECTURES=89 \
-  -DRAPIDGLM_NEWTON_TRIAL=ON
+  -DRAPIDGLM_CUDA_C_API=ON -DCMAKE_CUDA_ARCHITECTURES=89
 cmake --build build-gpu --target rapidglm_c rapidglm_cli -j4
 export RAPIDGLM_C_LIBRARY="$PWD/build-gpu/librapidglm_c.so"
 export PYTHONPATH="$PWD/bindings/python${PYTHONPATH:+:$PYTHONPATH}"
@@ -25,8 +24,7 @@ R CMD INSTALL --preclean bindings/r
 ```
 
 `RAPIDGLM_CUDA_C_API` enables the CRT and Newton CUDA kernels in the shared
-library and CLI. `RAPIDGLM_NEWTON_TRIAL` enables the extra CPU optimizations used
-in the benchmarks. It is optional. The static library stays CPU-only.
+library and CLI. The static library stays CPU-only.
 
 Python loads the library at runtime. R links it at **package installation**
 and records the library directory in the runpath. Keep the shared library
