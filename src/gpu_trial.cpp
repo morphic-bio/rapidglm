@@ -665,6 +665,77 @@ void shortlist(const float *projection, const float *weights, const double *norm
     variants += size;
 }
 
+namespace {
+// Row j of the whitened design from the rows above it, and its part of the residuals.
+// Every value takes the operations of the scalar loop in the same order, so the
+// result is the same. The scan spends much of its host time here.
+#ifdef RAPIDGLM_VMATH_AVX2
+__attribute__((target("avx2"))) std::size_t whiten_avx2(double *a, std::size_t n, std::size_t j,
+                                                        const double *l, double s, double d,
+                                                        double t, double *res) {
+    const auto vs = _mm256_set1_pd(s), vd = _mm256_set1_pd(d), vt = _mm256_set1_pd(t);
+    double *row = a + j * n;
+    std::size_t i = 0;
+    // Sixteen samples at a time: four independent chains of subtractions.
+    for (; i + 16 <= n; i += 16) {
+        double *r = row + i, *e = res + i;
+        auto v0 = _mm256_mul_pd(_mm256_loadu_pd(r), vs);
+        auto v1 = _mm256_mul_pd(_mm256_loadu_pd(r + 4), vs);
+        auto v2 = _mm256_mul_pd(_mm256_loadu_pd(r + 8), vs);
+        auto v3 = _mm256_mul_pd(_mm256_loadu_pd(r + 12), vs);
+        for (std::size_t h = 0; h < j; ++h) {
+            const double *b = a + h * n + i;
+            const auto q = _mm256_broadcast_sd(l + h);
+            v0 = _mm256_sub_pd(v0, _mm256_mul_pd(q, _mm256_loadu_pd(b)));
+            v1 = _mm256_sub_pd(v1, _mm256_mul_pd(q, _mm256_loadu_pd(b + 4)));
+            v2 = _mm256_sub_pd(v2, _mm256_mul_pd(q, _mm256_loadu_pd(b + 8)));
+            v3 = _mm256_sub_pd(v3, _mm256_mul_pd(q, _mm256_loadu_pd(b + 12)));
+        }
+        v0 = _mm256_mul_pd(v0, vd);
+        v1 = _mm256_mul_pd(v1, vd);
+        v2 = _mm256_mul_pd(v2, vd);
+        v3 = _mm256_mul_pd(v3, vd);
+        _mm256_storeu_pd(r, v0);
+        _mm256_storeu_pd(r + 4, v1);
+        _mm256_storeu_pd(r + 8, v2);
+        _mm256_storeu_pd(r + 12, v3);
+        _mm256_storeu_pd(e, _mm256_sub_pd(_mm256_loadu_pd(e), _mm256_mul_pd(v0, vt)));
+        _mm256_storeu_pd(e + 4, _mm256_sub_pd(_mm256_loadu_pd(e + 4), _mm256_mul_pd(v1, vt)));
+        _mm256_storeu_pd(e + 8, _mm256_sub_pd(_mm256_loadu_pd(e + 8), _mm256_mul_pd(v2, vt)));
+        _mm256_storeu_pd(e + 12, _mm256_sub_pd(_mm256_loadu_pd(e + 12), _mm256_mul_pd(v3, vt)));
+    }
+    for (; i + 4 <= n; i += 4) {
+        auto v = _mm256_mul_pd(_mm256_loadu_pd(row + i), vs);
+        for (std::size_t h = 0; h < j; ++h)
+            v = _mm256_sub_pd(
+                v, _mm256_mul_pd(_mm256_broadcast_sd(l + h), _mm256_loadu_pd(a + h * n + i)));
+        v = _mm256_mul_pd(v, vd);
+        _mm256_storeu_pd(row + i, v);
+        _mm256_storeu_pd(res + i, _mm256_sub_pd(_mm256_loadu_pd(res + i), _mm256_mul_pd(v, vt)));
+    }
+    return i;
+}
+#endif
+void whiten(double *a, std::size_t n, std::size_t j, const double *l, double s, double d, double t,
+            double *res) {
+    std::size_t i = 0;
+#ifdef RAPIDGLM_VMATH_AVX2
+    if (vmath::avx2_active())
+        i = whiten_avx2(a, n, j, l, s, d, t, res);
+#endif
+    double *row = a + j * n;
+    for (auto k = i; k < n; ++k)
+        row[k] *= s;
+    for (std::size_t h = 0; h < j; ++h)
+        for (auto k = i; k < n; ++k)
+            row[k] -= l[h] * a[h * n + k];
+    for (auto k = i; k < n; ++k) {
+        row[k] *= d;
+        res[k] -= row[k] * t;
+    }
+}
+} // namespace
+
 // Whiten the weighted design by forward substitution once per refit.
 // This moves the triangular solve to the smaller samples side of X'WG.
 // All observed scores, and final permutation maxima, still use the native
@@ -703,22 +774,12 @@ const Vector &screen(const Matrix &x, const std::vector<const FitResult *> &null
         }
         auto t = detail::xtv(x, r);
         for (std::size_t j = 0; j < p; ++j) {
-            double *row = a.data() + j * n;
             const double s = 1 / ch.scale[j], d = 1 / ch.l(j, j);
             t[j] *= s;
-            for (std::size_t i = 0; i < n; ++i)
-                row[i] *= s;
-            for (std::size_t h = 0; h < j; ++h) {
-                const double l = ch.l(j, h);
-                t[j] -= l * t[h];
-                for (std::size_t i = 0; i < n; ++i)
-                    row[i] -= l * a[h * n + i];
-            }
+            for (std::size_t h = 0; h < j; ++h)
+                t[j] -= ch.l(j, h) * t[h];
             t[j] *= d;
-            for (std::size_t i = 0; i < n; ++i) {
-                row[i] *= d;
-                res[i] -= row[i] * t[j];
-            }
+            whiten(a.data(), n, j, &ch.l.values[j * p], s, d, t[j], res);
         }
         double norm = 0;
         for (std::size_t i = 0; i < n; ++i)
