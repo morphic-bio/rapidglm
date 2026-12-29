@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.9.5 (unreleased)
+## 1.9.5 (2026-12-29)
 
 - `adaptive_empirical` takes two optional settings for its stopping rule.
   `stop_margin` (default 1.5) is a factor above the planning threshold, and
