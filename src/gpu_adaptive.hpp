@@ -88,7 +88,9 @@ struct Depths {
 struct StopRule {
     double risk = 0.005, margin = 1.5;
     // The tail probability on one side for a two-sided p-value of margin * t.
-    double tail(double t) const { return std::min(1., margin * t / 2); }
+    double tail(double t) const {
+        return std::min(1., margin * t / 2);
+    }
 };
 template <class Config> StopRule stop_rule(const Config &config) {
     StopRule s;
