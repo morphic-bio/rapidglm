@@ -37,6 +37,18 @@ Actual eligibility determines the adjustment denominator. An overly
 aggressive screen can miss associations. Compare with fixed-depth draws
 on a representative panel before choosing a plan.
 
+Two optional fields set how readily the screen stops a pair. `stop_margin`
+(default 1.5) is a factor above the planning threshold. `stop_risk`
+(default 0.005) is the largest probability, over all checkpoints together,
+that the screen stops a pair whose two-sided p-value is `stop_margin` times the
+planning threshold. A pair nearer the threshold is stopped less often. A
+smaller risk or a larger margin stops fewer pairs early and makes more
+draws. `stop_risk` must be above 0 and at most 0.5, and `stop_margin` at
+least 1. The same two values select the candidates at the end of the screen,
+there with the estimated BH cutoff in place of the planning threshold, and
+`stop_margin` sets the `prior_exceeded` warning. The run record lists both
+values. The defaults give the stopping counts of versions 1.8.0 to 1.9.4.
+
 The mode requires two-sided high-MOI CRTs with complement controls,
 union guide integration, identity stream keys, independent draws, device
 tail counts, batch scoring, empirical p-values, significant-only effect
@@ -51,7 +63,10 @@ most seven design columns and one million cells.
 
 1. Set the planning threshold to `alpha * prior_r / prior_m`. Screen
    pairs with the first seed. At each checkpoint, stop if the smaller
-   empirical tail reaches the binomial cutoff recorded in `.rule.tsv`.
+   empirical tail reaches the binomial cutoff recorded in `.rule.tsv`:
+   the first count that a pair with a tail probability of `stop_margin`
+   times half the planning threshold reaches with probability at most
+   `stop_risk` divided by the number of checkpoints.
    The pilot cap is between 199,999 and 4,999,999 draws.
 2. Use pilot survivors and the full discovery denominator to estimate
    the BH cutoff. Use the planning threshold if the pilot resolves no
@@ -120,8 +135,8 @@ record. Require a successful exit and a fresh `.run.json` before using
 the results. Retry with a fresh prefix and an empty block directory.
 
 Choose a generous planning estimate for `prior_r` before screening.
-If the pilot cutoff exceeds 1.5 times the planned threshold, the program
-warns and records `prior_exceeded: true`. Previously discarded pairs may
+If the pilot cutoff exceeds `stop_margin` times the planned threshold
+(1.5 times by default), the program warns and records `prior_exceeded: true`. Previously discarded pairs may
 have been lost. Review the plan and rerun in a fresh directory before
 interpreting such a screen. The warning does not modify the selected pairs.
 For ordinary fixed-depth application, a warning flags a known training

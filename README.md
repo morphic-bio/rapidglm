@@ -38,7 +38,7 @@ Peak memory fell from 301.9 GiB to 38.8 GiB, a **7.8-fold reduction**.
 [Benchmark settings and agreement](docs/GPU_CRT.md) ·
 [Adaptive whole-screen benchmark](benchmarks/gpu_newton/adaptive_projection/README.md)
 
-## CUDA in RapidGLM 1.9.4
+## CUDA in RapidGLM 1.9.5
 
 - **Model fits on the GPU by default.** `RAPIDGLM_GPU=crt` now also runs the
   [guide assignment, null and effect fits](docs/GPU_CRT.md#model-fits-on-the-gpu)

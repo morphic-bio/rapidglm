@@ -116,6 +116,8 @@ int main(int argc, char **argv) {
         require(adaptive || (!config.count("confirmation_seed") && !config.count("prior_m") &&
                              !config.count("prior_r")),
                 "confirmation_seed and planning values require adaptive_empirical");
+        require(adaptive || (!config.count("stop_risk") && !config.count("stop_margin")),
+                "stop_risk and stop_margin require adaptive_empirical");
 #ifdef RAPIDGLM_GPU_ADAPTIVE
         gpu_trial::direct_enabled = gpu_direct;
 #endif
@@ -1266,12 +1268,22 @@ int main(int argc, char **argv) {
             if (holdout)
                 record << ",\n  \"held_fitted\": " << held_fitted
                        << ",\n  \"held_excluded\": " << held_excluded;
+            // The stopping rule in effect; the defaults are those of the adaptive screen.
+            // Written apart from the record's stream, whose precision other fields set.
+            const auto setting = [](double x) {
+                std::ostringstream text;
+                text << std::setprecision(15) << x;
+                return text.str();
+            };
             if (adaptive)
                 record << ",\n  \"prior_exceeded\": " << (prior_exceeded ? "true" : "false")
                        << ",\n  \"confirmation_seed\": "
                        << config.get<std::uint64_t>("confirmation_seed")
                        << ",\n  \"prior_m\": " << config.get<std::size_t>("prior_m")
-                       << ",\n  \"prior_r\": " << config.get<std::size_t>("prior_r");
+                       << ",\n  \"prior_r\": " << config.get<std::size_t>("prior_r")
+                       << ",\n  \"stop_risk\": " << setting(config.get<double>("stop_risk", 0.005))
+                       << ",\n  \"stop_margin\": "
+                       << setting(config.get<double>("stop_margin", 1.5));
             record << ",\n  \"resampling_policy\": "
                    << (adaptive     ? "\"adaptive_empirical\""
                        : tier2      ? "\"gasperini_tier2\""

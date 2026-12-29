@@ -381,7 +381,8 @@ request the prior strict GPU mode, or name a fit check explicitly. With
 [share their draws](GPU_CRT.md#shared-draws-and-the-ks-check), as on the CPU.
 The record's `approximation` field determines whether `fit_check` is used.
 Set `adaptive_empirical` for [independent screening and confirmation](GPU_ADAPTIVE.md)
-with `prior_m`, `prior_r` and a distinct `confirmation_seed`. This also enables
+with `prior_m`, `prior_r` and a distinct `confirmation_seed`; the optional
+`stop_risk` and `stop_margin` set its stopping rule. This also enables
 `gpu_direct` for common targets. The [GPU guide](GPU_CRT.md) describes the
 additional Gasperini Tier 2 stops. Set `gpu_large_batch: false` for
 [smaller batches](GPU_ADAPTIVE.md#batch-size), with the same results.

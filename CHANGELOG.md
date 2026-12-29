@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.9.5 (unreleased)
+
+- `adaptive_empirical` takes two optional settings for its stopping rule.
+  `stop_margin` (default 1.5) is a factor above the planning threshold, and
+  `stop_risk` (default 0.005) is the largest probability, over all checkpoints,
+  that the screen stops a pair whose two-sided p-value is `stop_margin` times
+  that threshold. Both were fixed constants before. The defaults give the stopping
+  counts, candidates, draws and p-values of 1.9.4, and the run record lists
+  the two values.
+
 ## 1.9.4 (2026-12-26)
 
 - Fix wrong permutation P values in the GPU QTL scan of counts

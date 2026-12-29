@@ -1,5 +1,6 @@
 """Run with python3 tests/test_gpu_adaptive.py path/to/CUDA/rapidglm."""
 import csv
+import math
 import os
 import unittest
 from unittest.mock import patch
@@ -216,10 +217,78 @@ class AdaptiveEmpirical(unittest.TestCase):
     def test_reject_incompatible_settings(self):
         for changes in (dict(confirmation_seed=self.cfg["seed"]), dict(gpu_direct=False),
                         dict(crt_draw="hazard"), dict(resume_blocks=1), dict(budgets=[99]),
-                        dict(family_size_discovery=2), dict(reuse_draws=True)):
+                        dict(family_size_discovery=2), dict(reuse_draws=True),
+                        dict(stop_risk=0), dict(stop_risk=0.6), dict(stop_margin=0.9)):
             with self.subTest(changes=changes):
                 proc, _, _ = self.data.sceptre_run("reject", self.cfg, **(self.plan | changes))
                 self.assertNotEqual(proc.returncode, 0)
+        for changes in (dict(stop_risk=0.01), dict(stop_margin=2)):
+            with self.subTest(without_adaptive=changes):
+                proc, _, _ = self.data.sceptre_run("lone", self.cfg, **changes)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("require adaptive_empirical", proc.stderr)
+
+    @staticmethod
+    def stop_count(n, p, risk):
+        """The first count that Binomial(n, p) reaches with probability at most risk."""
+        if p >= 1:
+            return n + 1
+        k, tail = 0, 1.0    # tail = P(X >= k)
+        while tail > risk:
+            tail -= math.exp(math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1)
+                             + k * math.log(p) + (n - k) * math.log1p(-p))
+            k += 1
+        return k
+
+    def test_stop_settings(self):
+        # stop_risk and stop_margin set the stopping counts of the screen and the
+        # limit for candidates. Their defaults, 0.005 and 1.5, are the constants
+        # of earlier versions, and naming them changes nothing.
+        def outputs(name):
+            root = self.data.root
+            with (root / f"{name}.rule.tsv").open() as f:
+                rule = [(int(r["n"]), int(r["cut"])) for r in csv.DictReader(f, delimiter="\t")]
+            with (root / f"{name}.plan.tsv").open() as f:
+                plan = next(csv.DictReader(f, delimiter="\t"))
+            return rule, plan, (root / f"{name}.route.tsv").read_text()
+
+        def expected(plan, checks, risk, margin):
+            share = risk / len(checks)
+            cuts = [self.stop_count(n, margin * float(plan["prior"]) / 2, share) for n in checks]
+            # The tail probability of the limit is capped at 1: no count is then implausible.
+            return cuts, self.stop_count(checks[-1], min(1, margin * float(plan["cutoff"]) / 2),
+                                         share)
+
+        rows, rec = self.execute("default", **self.plan)
+        rule, plan, route = outputs("default")
+        checks = [n for n, _ in rule]
+        self.assertEqual(checks, [31, 127, 499, 2499, 12499, 49999, 199999])
+        self.assertEqual(float(plan["prior"]), 0.1 * 1 / 6)
+        cuts, limit = expected(plan, checks, 0.005, 1.5)
+        self.assertEqual([k for _, k in rule], cuts)
+        self.assertEqual(int(plan["limit"]), limit)
+        self.assertEqual((rec["stop_risk"], rec["stop_margin"]), (0.005, 1.5))
+
+        named, rec = self.execute("named", stop_risk=0.005, stop_margin=1.5, **self.plan)
+        self.assertEqual((rec["stop_risk"], rec["stop_margin"]), (0.005, 1.5))
+        self.assertEqual(named, rows)
+        named_rule, named_plan, named_route = outputs("named")
+        self.assertEqual((named_rule, named_route), (rule, route))
+        for key in ("m", "r", "prior", "cutoff", "budget", "limit", "easy_limit", "easy", "hard",
+                    "clear", "edge", "first_draws"):
+            self.assertEqual(named_plan[key], plan[key])
+
+        for i, (risk, margin) in enumerate(((0.05, 1.5), (0.005, 3), (1e-6, 1), (0.5, 40))):
+            with self.subTest(risk=risk, margin=margin):
+                _, rec = self.execute(f"changed{i}", stop_risk=risk, stop_margin=margin,
+                                      **self.plan)
+                changed, plan, _ = outputs(f"changed{i}")
+                self.assertEqual([n for n, _ in changed], checks)
+                cuts, limit = expected(plan, checks, risk, margin)
+                self.assertEqual([k for _, k in changed], cuts)
+                self.assertNotEqual(changed, rule)
+                self.assertEqual(int(plan["limit"]), limit)
+                self.assertEqual((rec["stop_risk"], rec["stop_margin"]), (risk, margin))
 
 
 if __name__ == "__main__":

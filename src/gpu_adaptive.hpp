@@ -3,6 +3,7 @@
 #include "crt_memory.hpp"
 #include <boost/math/distributions/binomial.hpp>
 #include <charconv>
+#include <cmath>
 #include <cuda_runtime_api.h>
 #include <filesystem>
 #include <set>
@@ -81,6 +82,22 @@ struct Depths {
     std::size_t pilot, easy, hard, easy_limit;
     bool prior_exceeded = false;
 };
+// The screen stops a pair at a checkpoint once its smaller tail count reaches
+// the first count that a pair `margin` times above the planning threshold
+// reaches with probability at most `risk`, split evenly over the checkpoints.
+struct StopRule {
+    double risk = 0.005, margin = 1.5;
+    // The tail probability on one side for a two-sided p-value of margin * t.
+    double tail(double t) const { return std::min(1., margin * t / 2); }
+};
+template <class Config> StopRule stop_rule(const Config &config) {
+    StopRule s;
+    s.risk = config.template get<double>("stop_risk", s.risk);
+    s.margin = config.template get<double>("stop_margin", s.margin);
+    require(s.risk > 0 && s.risk <= 0.5, "stop_risk must be above 0 and at most 0.5");
+    require(s.margin >= 1 && std::isfinite(s.margin), "stop_margin must be at least 1");
+    return s;
+}
 // Cheap preflight for callers that fit controls before screening. Recheck at
 // screen entry and keep the directory creation check at the point of use.
 template <class Config>
@@ -91,6 +108,7 @@ void validate_plan(const Config &config, const std::string &prefix, const Sceptr
     require(planning_n <= UINT32_MAX && planning_n >= planning_r && planning_r > 0 && o.alpha > 0 &&
                 o.alpha <= 0.5 && o.resampling.seed != confirm_seed,
             "invalid plan");
+    stop_rule(config);
     auto cache = config.template get<std::string>("block_cache", "");
     if (cache.empty())
         cache = prefix + ".blocks";
@@ -135,11 +153,12 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
         if (n < budget)
             plan.checkpoints.push_back(n);
     plan.checkpoints.push_back(budget);
-    const double guard = t0 * 1.5;
+    const auto stop = stop_rule(config);
+    const double guard = t0 * stop.margin;
     std::ofstream rules(prefix + ".rule.tsv");
     rules << "n\tcut\n";
     for (auto n : plan.checkpoints) {
-        auto k = threshold(n, guard / 2, 0.005 / plan.checkpoints.size());
+        auto k = threshold(n, stop.tail(t0), stop.risk / plan.checkpoints.size());
         rules << n << '\t' << k << '\n';
         plan.min_count.push_back(k);
     }
@@ -322,11 +341,12 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
     const double t = r ? o.alpha * r / m : t0;
     const bool prior_exceeded = t > guard;
     if (prior_exceeded)
-        std::cerr << "Warning: adaptive pilot cutoff exceeds 1.5 times the planned threshold. "
+        std::cerr << "Warning: adaptive pilot cutoff exceeds " << stop.margin
+                  << " times the planned threshold. "
                      "Screening may have lost discoveries. Review prior_r and prior_m.\n";
     const auto easy = odd(10 / t, 999999, 4999999);
     const auto hard = odd(40 / t, 999999, 9999999);
-    const auto final_cut = threshold(budget, 1.5 * t / 2, 0.005 / plan.checkpoints.size());
+    const auto final_cut = threshold(budget, stop.tail(t), stop.risk / plan.checkpoints.size());
     const auto light_max = std::max(0L, long(std::floor(t * (budget + 1) / 8.)) - 1);
     if (depths)
         *depths = {budget, easy, hard, std::size_t(light_max), prior_exceeded};
