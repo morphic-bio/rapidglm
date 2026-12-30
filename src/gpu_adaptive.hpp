@@ -111,6 +111,9 @@ void validate_plan(const Config &config, const std::string &prefix, const Sceptr
                 o.alpha <= 0.5 && o.resampling.seed != confirm_seed,
             "invalid plan");
     stop_rule(config);
+    // A defaulted property-tree read would silently accept malformed values.
+    if (config.count("deep_confirmation"))
+        (void)config.template get<bool>("deep_confirmation");
     auto cache = config.template get<std::string>("block_cache", "");
     if (cache.empty())
         cache = prefix + ".blocks";
@@ -346,8 +349,11 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
         std::cerr << "Warning: adaptive pilot cutoff exceeds " << stop.margin
                   << " times the planned threshold. "
                      "Screening may have lost discoveries. Review prior_r and prior_m.\n";
-    const auto easy = odd(10 / t, 999999, 4999999);
-    const auto hard = odd(40 / t, 999999, 9999999);
+    // Keep the pilot and the independent confirmation prefix unchanged.
+    // A smaller estimated cutoff can still require more than the floor.
+    const auto minimum = config.template get<bool>("deep_confirmation", true) ? 4999999 : 999999;
+    const auto easy = odd(10 / t, minimum, 4999999);
+    const auto hard = odd(40 / t, minimum, 9999999);
     const auto final_cut = threshold(budget, stop.tail(t), stop.risk / plan.checkpoints.size());
     const auto light_max = std::max(0L, long(std::floor(t * (budget + 1) / 8.)) - 1);
     if (depths)

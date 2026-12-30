@@ -138,8 +138,9 @@ int main(int argc, char **argv) {
         require(adaptive || (!config.count("confirmation_seed") && !config.count("prior_m") &&
                              !config.count("prior_r")),
                 "confirmation_seed and planning values require adaptive_empirical");
-        require(adaptive || (!config.count("stop_risk") && !config.count("stop_margin")),
-                "stop_risk and stop_margin require adaptive_empirical");
+        require(adaptive || (!config.count("stop_risk") && !config.count("stop_margin") &&
+                             !config.count("deep_confirmation")),
+                "stop_risk, stop_margin and deep_confirmation require adaptive_empirical");
 #ifdef RAPIDGLM_GPU_ADAPTIVE
         gpu_trial::direct_enabled = gpu_direct;
 #endif
@@ -1320,7 +1321,9 @@ int main(int argc, char **argv) {
                        << ",\n  \"prior_r\": " << config.get<std::size_t>("prior_r")
                        << ",\n  \"stop_risk\": " << setting(config.get<double>("stop_risk", 0.005))
                        << ",\n  \"stop_margin\": "
-                       << setting(config.get<double>("stop_margin", 1.5));
+                       << setting(config.get<double>("stop_margin", 1.5))
+                       << ",\n  \"deep_confirmation\": "
+                       << (config.get<bool>("deep_confirmation", true) ? "true" : "false");
             record << ",\n  \"resampling_policy\": "
                    << (adaptive     ? "\"adaptive_empirical\""
                        : tier2      ? "\"gasperini_tier2\""

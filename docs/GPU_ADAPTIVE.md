@@ -72,7 +72,10 @@ most seven design columns and one million cells.
    the BH cutoff. Use the planning threshold if the pilot resolves no
    rejections. Freeze the candidate list and each candidate's budget.
 3. Start a new stream with `confirmation_seed`. Each candidate gets
-   999,999 to 9,999,999 draws. Only this stream contributes to the
+   4,999,999 to 9,999,999 draws by default. Set `deep_confirmation`
+   to `false` for the earlier 999,999-draw minimum. Both settings use
+   the same pilot, stopping rules and independent confirmation stream.
+   The run record reports the setting. Only this stream contributes to the
    reported discovery p-values. Each two-sided count uses twice the
    smaller inclusive tail count plus the add-one correction, i.e.
    `min(1, 2 * (smaller_count + 1) / (draws + 1))`. Apply BH with the

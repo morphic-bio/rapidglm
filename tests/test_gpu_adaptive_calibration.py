@@ -145,7 +145,7 @@ class Calibration(unittest.TestCase):
             self.assertTrue(beyond <= {k for k, v in status.items() if v == "pareto_extended"})
             for row in held:
                 if row["pareto_status"].endswith("_fallback"):
-                    self.assertEqual(row["confirmation_draws"], "999999")
+                    self.assertEqual(row["confirmation_draws"], "4999999")
                     self.assertEqual(row["p_value"], row["p_native"])
                     self.assertEqual(row["adaptive_p"], row["confirmation_p"])
                     self.assertLess(float(row["adaptive_p"]), 1e-4)

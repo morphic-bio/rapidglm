@@ -48,9 +48,17 @@ class AdaptiveEmpirical(unittest.TestCase):
             plan = next(csv.DictReader(f, delimiter="\t"))
         self.assertEqual(gpu["crt_draws"], int(plan["first_draws"]) +
                          sum(int(r["draws"]) for r in rows))
+        self.assertIs(rec["deep_confirmation"], True)
+        self.assertEqual({r["draws"] for r in rows}, {"4999999"})
+        short, old = self.execute("short", deep_confirmation=False, **self.plan)
+        self.assertIs(old["deep_confirmation"], False)
+        self.assertEqual({r["draws"] for r in short}, {"999999"})
+        for suffix in (".screen.bin", ".rule.tsv", ".million.tsv"):
+            self.assertEqual((self.data.root / ("adaptive" + suffix)).read_bytes(),
+                             (self.data.root / ("short" + suffix)).read_bytes())
         # Compare promoted hypotheses with a fixed-depth run using only the second seed.
         keys = [(int(r["response"]), r["target"], "discovery") for r in rows]
-        fixed, _ = self.execute("fixed", seed=43, screen=0, budgets=[999999], gpu_direct=True,
+        fixed, _ = self.execute("fixed", seed=43, screen=0, budgets=[4999999], gpu_direct=True,
                                 pairs=self.data.pairs_file("routed.tsv", keys),
                                 family_size_discovery=6)
         for a, b in zip(rows, fixed, strict=True):
@@ -218,11 +226,12 @@ class AdaptiveEmpirical(unittest.TestCase):
         for changes in (dict(confirmation_seed=self.cfg["seed"]), dict(gpu_direct=False),
                         dict(crt_draw="hazard"), dict(resume_blocks=1), dict(budgets=[99]),
                         dict(family_size_discovery=2), dict(reuse_draws=True),
-                        dict(stop_risk=0), dict(stop_risk=0.6), dict(stop_margin=0.9)):
+                        dict(deep_confirmation="invalid"), dict(stop_risk=0),
+                        dict(stop_risk=0.6), dict(stop_margin=0.9)):
             with self.subTest(changes=changes):
                 proc, _, _ = self.data.sceptre_run("reject", self.cfg, **(self.plan | changes))
                 self.assertNotEqual(proc.returncode, 0)
-        for changes in (dict(stop_risk=0.01), dict(stop_margin=2)):
+        for changes in (dict(stop_risk=0.01), dict(stop_margin=2), dict(deep_confirmation=False)):
             with self.subTest(without_adaptive=changes):
                 proc, _, _ = self.data.sceptre_run("lone", self.cfg, **changes)
                 self.assertNotEqual(proc.returncode, 0)

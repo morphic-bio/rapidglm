@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Adaptive discovery tests now get at least 4,999,999 independent
+  confirmation draws after the pilot. Set `deep_confirmation` to `false`
+  to reproduce the previous budgets. Pilot stopping rules stay the same.
+
 ## 1.9.6 (2026-12-30)
 
 - Added optional SCEPTRE 0.99.0 high-MOI CRT compatibility on CPU and
