@@ -36,6 +36,20 @@ class SceptreDefaults(unittest.TestCase):
         self.assertEqual(record["gpu_trial"]["crt_draws"], sum(int(r["draws"]) for r in rows))
         return rows, record
 
+    def test_legacy_scores_match_cpu(self):
+        config = dict(self.config, legacy=True, crt_draw="alias_philox", fit_check="ks")
+        proc, gpu, record = self.data.sceptre_run("legacy_gpu", config)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        trial = record["gpu_trial"]
+        self.assertGreater(trial["legacy_pairs"], 0)
+        self.assertEqual(trial["legacy_pairs"], sum(r["status"] == "ok" for r in gpu))
+        self.assertEqual(trial["crt_draws"], sum(int(r["draws"]) for r in gpu))
+        self.assertEqual(trial["legacy_scores"], "cuda_fp64")
+        with patch.dict(os.environ, RAPIDGLM_GPU=""):
+            proc, cpu, _ = self.data.sceptre_run("legacy_cpu", config)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(cpu, gpu)
+
     def test_gpu_short_screen_and_deep_empirical_counting(self):
         rows, record = self.evaluate("defaults")
         self.assertEqual(record["approximation"], "no_approximation")

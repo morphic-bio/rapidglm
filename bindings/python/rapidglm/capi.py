@@ -239,6 +239,7 @@ def _choice(name, value, choices):
 def _crt_draw_used(frame):
     """Name the CRT sampler used in ``attrs`` (the C interface gives its code)."""
     names = {code: name for name, code in _SCEPTRE_DRAWS.items()}
+    names[5] = "legacy_mt19937"
     if "crt_draw_used" in frame.attrs:  # 1.6.0 on
         frame.attrs["crt_draw_used"] = names[int(frame.attrs["crt_draw_used"])]
     starts = {code: name for name, code in _NULL_STARTS.items()}
@@ -931,7 +932,7 @@ def sceptre(design, responses, assignments, guides, pairs, moi="low", control_gr
             dispersion="ml", theta=None, tolerance=None, max_iterations=None, offset=None,
             seed=1, threads=1, stream_keys="identity", response_ids=None,
             adjustment_family="tested", family_size=None, null_start="refine",
-            batch_scoring=True, *, device="cpu", gasperini_tier2=False, _grid=None, division=None):
+            batch_scoring=True, *, device="cpu", gasperini_tier2=False, legacy=False, _grid=None, division=None):
     """Perturbation screen analysis by the SCEPTRE method.
 
     responses: cells x genes; assignments: cells x guides (binary calls).
@@ -955,6 +956,8 @@ def sceptre(design, responses, assignments, guides, pairs, moi="low", control_gr
     Carlo error. ``attrs["crt_draw_used"]`` names the sampler used.
 
     CUDA builds also offer "alias_philox" and "hazard_philox" on both devices.
+    legacy=True selects the 0.99.0 high-MOI CRT stream (fixed seed 4),
+    a 499-draw screen and a separate 4,999-draw fit or empirical fallback.
     fit_check selects the skew-normal check. The CPU default uses "ks", shares
     draws by target where supported and skips confirmation. "strict" checks
     the tail on independent streams and confirms small p-values with ten
@@ -1056,7 +1059,11 @@ def sceptre(design, responses, assignments, guides, pairs, moi="low", control_gr
         o.screen = float(screen)
     o.effect_fits = _choice("effect_fits", effect_fits, _EFFECT_FITS)
     o.crt_draw = _choice("crt_draw", crt_draw, _SCEPTRE_DRAWS)
-    if fit_check is not None:
+    if legacy:
+        if fit_check not in (None, "ks"):
+            raise ValueError("legacy cannot use strict checking")
+        o.fit_check = 3
+    elif fit_check is not None:
         o.fit_check = _choice("fit_check", fit_check, _FIT_CHECKS)
     if confirm_draws is not None:
         o.confirm_draws = int(confirm_draws)

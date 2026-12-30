@@ -721,6 +721,29 @@ class CLI(unittest.TestCase):
     def by_pair(rows):
         return sorted(rows, key=lambda r: (int(r["response"]), r["target"], r["guide"], r["kind"]))
 
+    def test_legacy_is_explicit_and_reproducible(self):
+        base = self.screen()["config"]
+        base.update(budgets=[499, 4999, 19999], screen=.02, effect_fits="none",
+                    fit_check="ks", reuse_draws=True, confirm_draws=0)
+        proc, rows, record = self.sceptre_run("old", base, legacy=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(record["crt_draw_used"], "legacy_mt19937")
+        self.assertEqual(record["budgets"], [499, 5498])
+        self.assertEqual(record["crt_seed_used"], 4)
+        self.assertTrue({int(r["draws"]) for r in rows if r["status"] == "ok"} <= {499, 5498})
+        for i, args in enumerate([["--legacy", "flag.json"], ["flag.json", "--legacy"]]):
+            path = self.root / "flag.json"
+            path.write_text(json.dumps(dict(base, seed=i+23, threads=1,
+                                            output=str(self.root / "flag"))))
+            run = subprocess.run([BINARY, "sceptre", *args], cwd=self.root, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual((self.root / "old.tsv").read_bytes(), (self.root / "flag.tsv").read_bytes())
+        for bad in [dict(moi="low"), dict(fit_check="strict"), dict(budgets=[29, 499]),
+                    dict(reuse_draws=False), dict(approximation="no_approximation"),
+                    dict(sequential_screen=True), dict(confirm_draws=50000)]:
+            proc, _, _ = self.sceptre_run("reject", base, legacy=True, **bad)
+            self.assertNotEqual(proc.returncode, 0, bad)
+
     def test_crt_draw_defaults_to_hazard_and_records_the_sampler_used(self):
         # Sparse calls (about 3% of cells per target), so that the CRT samplers
         # differ; with denser calls all of them use the direct stream.

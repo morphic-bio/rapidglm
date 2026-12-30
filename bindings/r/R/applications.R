@@ -250,6 +250,8 @@ edger_ql <- function(counts, design, col_data = NULL, coefficient = NULL, contra
 #'   controls, or "auto" to allow CPU fallback. CUDA defaults to independent
 #'   empirical draws unless fitted tails are requested. With `fit_check = "ks"` the
 #'   pairs of a target share their draws on either device.
+#' @param legacy Use the SCEPTRE 0.99.0 high-MOI CRT stream (seed 4),
+#'   a 499-draw screen and 4,999 fresh draws for the fit or empirical fallback.
 #' @param gasperini_tier2 Use the CLI's adaptive empirical GPU schedule with alias_philox.
 sceptre <- function(responses, assignments, design, guides, pairs, cell_data = NULL,
                     moi = c("low", "high"), control_group = NULL, resampling_mechanism = NULL,
@@ -268,7 +270,7 @@ sceptre <- function(responses, assignments, design, guides, pairs, cell_data = N
                     adjustment_family = c("tested", "listed"), family_size = NULL,
                     null_start = c("refine", "cold"), batch_scoring = TRUE,
                     .grid = NULL, division = NULL, device = c("cpu", "cuda", "auto"),
-                    gasperini_tier2 = FALSE) {
+                    gasperini_tier2 = FALSE, legacy = FALSE) {
   .division_previous <- .division_set(division)
   on.exit(.division_restore(.division_previous), add = TRUE)
   y <- as_observations(responses)
@@ -305,7 +307,10 @@ sceptre <- function(responses, assignments, design, guides, pairs, cell_data = N
             min_nonzero = min_nonzero, alpha = alpha, lower_quantile = qc_lower,
             upper_quantile = qc_upper, max_mito = max_mito, seed = seed, threads = threads,
             batch_scoring = as.numeric(batch_scoring))
-  if (!is.null(fit_check))
+  if (legacy) {
+    if (!is.null(fit_check) && !identical(fit_check, "ks")) stop("legacy cannot use strict checking")
+    o$fit_check <- 3L
+  } else if (!is.null(fit_check))
     o$fit_check <- choice(match.arg(fit_check, c("ks", "strict")), c(strict = 0, ks = 1), "fit_check")
   if (!is.null(confirm_draws)) o$confirm_draws <- confirm_draws
   if (!is.null(control_group))
@@ -354,7 +359,7 @@ sceptre <- function(responses, assignments, design, guides, pairs, cell_data = N
   }
   frame <- as_frame(r)
   run <- attr(frame, "run")
-  run$crt_draw_used <- c("thinned", "direct", "hazard", "alias_philox", "hazard_philox")[run$crt_draw_used + 1]
+  run$crt_draw_used <- c("thinned", "direct", "hazard", "alias_philox", "hazard_philox", "legacy_mt19937")[run$crt_draw_used + 1]
   if (!is.null(run$null_start_used)) run$null_start_used <- c("refine", "cold")[run$null_start_used + 1]
   attr(frame, "run") <- run
   frame$kind <- names(kinds)[frame$kind + 1]

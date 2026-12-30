@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.6 (2026-12-30)
+
+- Added optional SCEPTRE 0.99.0 high-MOI CRT compatibility on CPU and
+  CUDA through `sceptre --legacy`, JSON, Python, R, C and C++. Existing
+  workflows retain their defaults. See [usage](docs/CLI.md#sceptre-0990-compatibility)
+  and [validation](METHODS.md#legacy-high-moi-crt).
+
 ## 1.9.5 (2026-12-29)
 
 - `adaptive_empirical` takes two optional settings for its stopping rule.

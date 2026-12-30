@@ -1,11 +1,36 @@
 # RapidGLM method contract
 
-Version 0.1, 2026-09-26. This is an independent implementation from the sources
-below. No SCEPTRE, edgeR, DESeq2, PyDESeq2, Signac or perturb-resample implementation is
-read, translated, linked or redistributed. Reference packages execute only in
-separate comparator processes. Numerical and biological qualification are
-separate; the acceptance plan this contract was first written against was
-retired on 2026-09-30 (README, Validation and status).
+Version 0.1, 2026-09-26. RapidGLM implements the methods independently.
+The optional 1.9.6 legacy path was checked against the SCEPTRE 0.99.0 source
+and package outputs. No reference implementation is linked or redistributed.
+The reference packages run in separate comparator processes. The initial
+acceptance plan was retired on 2026-09-30 (README, Validation and status).
+
+## Legacy high-MOI CRT
+
+The compatibility target is SCEPTRE 0.99.0, revision `21f9ea0`. Weighted
+QR uses the binary and Poisson starts and default deviance stopping rule
+of R's GLM fits. With the Poisson mean fixed, the NB size estimate tries
+conditional maximum likelihood, a Pearson moment fit and then a pilot value,
+with bounds 0.01 and 1,000. The score uses the SCEPTRE numerator and projected
+information. For each cell the target's fitted probability gives a binomial
+number of appearances among 5,498 assignments. Partial Fisher–Yates sampling
+places them in distinct draws. Target streams start at seed 4.
+
+After a 499-score empirical screen, the moments, extreme-value checks and
+observed-side quantile checks use a fresh sample of 4,999 scores. The last
+check compares empirical and fitted tail mass from the 90th to 99th
+percentile in half-percent steps. The empirical fallback uses the same
+fresh sample with inclusive counts and a plus-one correction. Probabilities
+are bounded above by one, including under exact ties.
+
+Run `RAPIDGLM_CLI=build/rapidglm Rscript tests/legacy_sceptre.R` with the
+reference package installed for a synthetic comparison of the stages,
+statistics and p-values in all three directions. The C++ tests also check
+draw membership summaries and the screening boundary. Numerical agreement
+depends on the design rank, GLM convergence and floating-point arithmetic.
+The skew-normal CDF can lose relative precision in extremely small tails.
+No bitwise agreement across libraries or platforms is assumed.
 
 ## Models and fitting
 

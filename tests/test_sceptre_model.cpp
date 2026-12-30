@@ -340,3 +340,49 @@ BOOST_AUTO_TEST_CASE(pareto_control_selection_and_fallback) {
     controls.observe("b", r);
     BOOST_CHECK_EQUAL(controls.rule().learned_draws, 0U);
 }
+
+BOOST_AUTO_TEST_CASE(sceptre_legacy_draws_match_099) {
+    // Independent fixture from sceptre 0.99.0 crt_index_sampler_fast(p, 5498L).
+    auto sampler = detail::legacy_sampler({.001, .2, .7, .9, .3});
+    const auto &table = *sampler.legacy_draws;
+    std::vector<std::size_t> counts(5);
+    std::size_t checksum = 0;
+    BOOST_REQUIRE_EQUAL(table.count, 5498u);
+    for (std::size_t d = 0; d < table.count; ++d) {
+        for (auto i = table.offsets[d]; i < table.offsets[d + 1]; ++i) {
+            BOOST_REQUIRE_LT(table.cells[i], counts.size());
+            if (i > table.offsets[d])
+                BOOST_REQUIRE_LT(table.cells[i - 1], table.cells[i]);
+            ++counts[table.cells[i]];
+            checksum += (d + 1) * (table.cells[i] + 1);
+        }
+    }
+    std::vector<std::size_t> expected{10, 1075, 3859, 4967, 1718};
+    BOOST_TEST(counts == expected, boost::test_tools::per_element());
+    BOOST_TEST(checksum == 116311295u);
+}
+
+BOOST_AUTO_TEST_CASE(sceptre_legacy_screens_then_discards_pilot) {
+    SceptreOptions o;
+    o.use_legacy();
+    auto run = [&](int extreme) {
+        detail::NullStages stages(o.resampling, 4);
+        std::fill_n(stages.null(), extreme, 5.);
+        if (!stages.next()) {
+            BOOST_REQUIRE_EQUAL(stages.begin(), 499u);
+            BOOST_REQUIRE_EQUAL(stages.end(), 5498u);
+            // Constant second sample forces empirical fallback.
+            std::fill(stages.null() + stages.begin(), stages.null() + stages.end(), 0.);
+            BOOST_REQUIRE(stages.next());
+        }
+        return stages.result();
+    };
+    auto pass = run(4), stop = run(5);
+    BOOST_TEST(pass.draws == 5498u);
+    BOOST_TEST(pass.p_value == 2. / 5000);
+    BOOST_TEST(!pass.used_approximation);
+    BOOST_TEST(stop.draws == 499u);
+    BOOST_TEST(stop.p_value == 12. / 500);
+    o.resampling.budgets = {199, 499};
+    BOOST_CHECK_THROW(o.use_legacy(), std::invalid_argument);
+}

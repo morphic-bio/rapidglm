@@ -132,7 +132,8 @@ write.table(cli_pairs, file.path(dir, "pairs.tsv"), sep = "\t", row.names = FALS
 files <- list(responses = file.path(dir, "responses.mtx"), assignments = file.path(dir, "assignments.mtx"),
               design = file.path(dir, "design.tsv"), guides = file.path(dir, "guides.tsv"),
               pairs = file.path(dir, "pairs.tsv"))
-cases <- list(list(moi = "high", budgets = c(199, 1999), seed = 3, threads = 4),
+cases <- list(list(moi = "high", legacy = TRUE, seed = 37, threads = 2),
+              list(moi = "high", budgets = c(199, 1999), seed = 3, threads = 4),
               list(moi = "high", budgets = c(199, 1999), seed = 3, fit_check = "strict"),
               list(moi = "high", budgets = c(199, 1999), seed = 3, confirm_draws = 9999),
               list(moi = "high", integration = "singleton", approximation = "no_approximation",
@@ -148,7 +149,8 @@ for (case in cases) {
   # hazard by default, thinned without AES instructions, as the CLI's run record says.
   record <- paste(readLines(file.path(dir, "result.run.json")), collapse = "\n")
   used <- attr(frame, "run")$crt_draw_used
-  stopifnot(used %in% c("hazard", "thinned"), grepl('"crt_draw": "hazard"', record, fixed = TRUE),
+  expected <- if (isTRUE(case$legacy)) "legacy_mt19937" else c("hazard", "thinned")
+  stopifnot(used %in% expected, grepl('"crt_draw": "hazard"', record, fixed = TRUE),
             grepl(sprintf('"crt_draw_used": "%s"', used), record, fixed = TRUE))
 }
 # Low MOI: NT-control pair nulls refined from the response's reference (default) or cold.

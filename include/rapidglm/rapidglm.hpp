@@ -1,6 +1,6 @@
 #pragma once
 namespace rapidglm {
-inline constexpr const char *version = "1.9.5";
+inline constexpr const char *version = "1.9.6";
 }
 #include "bulk.hpp"
 #include "edger.hpp"

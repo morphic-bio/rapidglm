@@ -1,4 +1,34 @@
 R"cuda(
+// One thread per draw. The serial cell order and separate FP64 dot products
+// preserve the host score convention. This kernel consumes precomputed CRT
+// indices and deliberately uses no device RNG.
+extern "C" __global__ void legacy_scores(const unsigned long long *offsets, const unsigned *indices,
+                                         const double *cells, const double *inverse, int p,
+                                         int first, int count, double *scores) {
+    const int d = blockIdx.x * blockDim.x + threadIdx.x;
+    if (d >= count) return;
+    double sum[9] = {};
+    for (auto k = offsets[first+d]; k < offsets[first+d+1]; ++k) {
+        const double *record = cells + (p+2) * indices[k];
+#pragma unroll
+        for (int j = 0; j < 9; ++j)
+            if (j < p+2) sum[j] += record[j];
+    }
+    double projection = 0.;
+#pragma unroll
+    for (int i = 0; i < 7; ++i) {
+        if (i < p) {
+            double solved = 0.;
+#pragma unroll
+            for (int j = 0; j < 7; ++j)
+                if (j < p) solved += inverse[i*p+j] * sum[j+2];
+            projection += sum[i+2] * solved;
+        }
+    }
+    const double info = sum[1] - projection;
+    scores[d] = info > 1e-12 * fmax(1., sum[1]) ? sum[0] / sqrt(info) : 0.;
+}
+
 // Each block reduces one permutation. Invalid variants have NaN inverse
 // information. A permutation with no finite score must still fail.
 extern "C" __global__ void gaussian_max(const float *scores, const double *inverse,

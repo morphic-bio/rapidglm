@@ -30,12 +30,18 @@ int main(int argc, char **argv) {
             std::cout << "rapidglm " << version
                       << "\nUsage: rapidglm "
                          "<fit|scan|sceptre|bulk-de|edger-ql|pseudobulk-de|da-lr|dose-trend|qtl> "
-                         "config.json\nResponses: feature-by-observation MatrixMarket; design: "
+                         "config.json [--legacy for sceptre]\nResponses: feature-by-observation "
+                         "MatrixMarket; design: "
                          "observation-by-predictor numeric TSV.\nSee docs/CLI.md for the "
                          "configuration contract.\n";
             return 0;
         }
-        require(argc == 3, "expected command and JSON configuration");
+        const bool legacy_flag =
+            argc == 4 && std::string(argv[1]) == "sceptre" &&
+            (std::string(argv[2]) == "--legacy" || std::string(argv[3]) == "--legacy");
+        if (legacy_flag && std::string(argv[2]) == "--legacy")
+            std::swap(argv[2], argv[3]);
+        require(argc == 3 || legacy_flag, "expected command and JSON configuration");
         std::string command = argv[1];
         require(command == "fit" || command == "scan" || command == "sceptre" ||
                     command == "bulk-de" || command == "pseudobulk-de" || command == "da-lr" ||
@@ -105,9 +111,25 @@ int main(int argc, char **argv) {
                                 std::istreambuf_iterator<char>());
         std::istringstream config_stream(config_text);
         boost::property_tree::read_json(config_stream, config);
+        const bool legacy_mode = legacy_flag || config.get<bool>("legacy", false);
+        require(!config.count("legacy") || command == "sceptre", "legacy is a sceptre setting");
+        require(!legacy_flag || config.get<bool>("legacy", true), "conflicting legacy options");
         const bool adaptive = config.get<bool>("adaptive_empirical", false);
         const bool gpu_direct = config.get<bool>("gpu_direct", adaptive);
         const bool tier2 = config.get<bool>("gasperini_tier2", false);
+        if (legacy_mode) {
+#ifdef RAPIDGLM_GPU_FITS
+            if (gpu_crt) {
+                gpu_trial::fit_mode = gpu_trial::FitMode::cpu;
+                gpu_trial::binomial_assignments = false;
+            }
+#endif
+            require(!adaptive && !gpu_direct && !tier2 && !config.count("pareto_controls") &&
+                        !config.count("pareto_rule"),
+                    "legacy cannot use adaptive, direct GPU or Pareto options");
+            require(config.get<std::string>("fit_check", "ks") == "ks",
+                    "legacy replaces the KS check and cannot use strict checking");
+        }
         require(!gpu_direct || (command == "sceptre" && gpu_crt && !tier2),
                 "gpu_direct requires sceptre and RAPIDGLM_GPU=crt without gasperini_tier2");
         require(!adaptive || (gpu_direct && config.count("confirmation_seed") &&
@@ -402,7 +424,7 @@ int main(int argc, char **argv) {
         // hazard needs the processor's AES instructions; without them it draws
         // with the thinned sampler. Runs that draw CRT labels warn of it, and the
         // run record states the sampler used (crt_draw_used).
-        const bool hazard_fallback = crt_draw == "hazard" && !aes_instructions();
+        const bool hazard_fallback = !legacy_mode && crt_draw == "hazard" && !aes_instructions();
         const auto warn_hazard_fallback = [&] {
             if (hazard_fallback)
                 std::cerr
@@ -613,7 +635,11 @@ int main(int argc, char **argv) {
             require(mechanism == "crt" || mechanism == "permutations",
                     "invalid resampling mechanism");
             o.crt = mechanism == "crt";
-            if (crt_draw == "alias_philox") {
+            if (legacy_mode) {
+                require(crt_draw == "hazard" || crt_draw == "thinned" || crt_draw == "direct" ||
+                            crt_draw == "alias_philox" || crt_draw == "hazard_philox",
+                        "invalid crt_draw");
+            } else if (crt_draw == "alias_philox") {
 #ifdef RAPIDGLM_CUDA_TRIAL
                 require(o.crt, "alias_philox requires CRT resampling");
                 require(gpu_trial::crt_mode == gpu_trial::CrtMode::original,
@@ -660,7 +686,7 @@ int main(int argc, char **argv) {
                                 : side == "right" ? Side::right
                                                   : Side::both;
             // An explicit fit check or positive confirmation budget requests a fitted tail.
-            const bool empirical = gpu_crt && !config.count("fit_check") &&
+            const bool empirical = gpu_crt && !legacy_mode && !config.count("fit_check") &&
                                    config.get<std::size_t>("confirm_draws", 0) == 0;
             approx = config.get<std::string>("approximation",
                                              empirical ? "no_approximation" : "skew_normal");
@@ -687,13 +713,17 @@ int main(int argc, char **argv) {
             if (config.count("confirm_draws"))
                 o.resampling.confirm = config.get<std::size_t>("confirm_draws");
             o.resampling.fit_check = o.effective_fit_check();
-            fit_check_name = o.resampling.fit_check == FitCheck::ks ? "ks" : "strict";
+            fit_check_name = legacy_mode                              ? "legacy"
+                             : o.resampling.fit_check == FitCheck::ks ? "ks"
+                                                                      : "strict";
             o.resampling.seed = seed;
             if (auto budgets = config.get_child_optional("budgets")) {
                 o.resampling.budgets.clear();
                 for (auto &v : *budgets)
                     o.resampling.budgets.push_back(v.second.get_value<std::size_t>());
             }
+            if (legacy_mode)
+                o.use_legacy();
             resolved_budgets = o.resampling.budgets;
             if (frozen && !adaptive && frozen->learned_draws && !resolved_budgets.empty() &&
                 frozen->learned_draws != resolved_budgets.back())
@@ -913,7 +943,7 @@ int main(int argc, char **argv) {
                 tiled->phase = config.get<std::string>("phase", "all");
                 tiled->tile = config.get<std::size_t>("tile", 0);
                 // Few targets per tile bound the host's store of shared draws.
-                const bool store_draws = reuse_draws && !gpu_crt;
+                const bool store_draws = reuse_draws && (!gpu_crt || legacy_mode);
                 tiled->tile_targets = config.get<std::size_t>("tile_targets", store_draws ? 64 : 0);
                 tiled->tile_responses =
                     config.get<std::size_t>("tile_responses", store_draws ? 0 : 256);
@@ -943,6 +973,8 @@ int main(int argc, char **argv) {
                     parts.push_back("default:approximation=no_approximation");
                 if (!config.count("budgets") && gpu_crt && !o.resampling.approximate)
                     parts.push_back("default:budgets=499,4999999");
+                if (legacy_mode)
+                    parts.push_back("legacy=sceptre-0.99.0");
                 if (!config.count("fit_check"))
                     parts.push_back("default:fit_check=" + fit_check_name);
                 if (!config.count("reuse_draws") && reuse_draws)
@@ -1190,8 +1222,9 @@ int main(int argc, char **argv) {
             record << ",\n  \"null_model\": ";
             io::quoted(record, null_model);
             record << ",\n  \"null_fit_method\": ";
-            io::quoted(record, null_model == "sceptre" ? "poisson_coefficients_conditional_nb_ml"
-                                                       : "direct_glm");
+            io::quoted(record, legacy_mode               ? "sceptre_099_poisson_nb_ml_mm_pilot"
+                               : null_model == "sceptre" ? "poisson_coefficients_conditional_nb_ml"
+                                                         : "direct_glm");
             record << ",\n  \"score_numerator\": ";
             io::quoted(record,
                        null_model == "sceptre" ? "sceptre_uncorrected" : "nuisance_projected");
@@ -1208,6 +1241,8 @@ int main(int argc, char **argv) {
             io::quoted(record, effect_fits);
             record << ",\n  \"fit_check\": ";
             io::quoted(record, fit_check_name);
+            if (legacy_mode)
+                record << ",\n  \"legacy\": true,\n  \"crt_seed_used\": 4";
             record << ",\n  \"approximation\": ";
             io::quoted(record, approx);
             record << ",\n  \"budgets\": [";
@@ -1218,7 +1253,9 @@ int main(int argc, char **argv) {
             record << ",\n  \"crt_draw\": ";
             io::quoted(record, crt_draw);
             record << ",\n  \"crt_draw_used\": ";
-            io::quoted(record, hazard_fallback ? "thinned" : crt_draw);
+            io::quoted(record, legacy_mode       ? "legacy_mt19937"
+                               : hazard_fallback ? "thinned"
+                                                 : crt_draw);
             if (command == "sceptre") {
                 record << ",\n  \"count_matrix\": " << (count_matrix ? "true" : "false");
                 record << ",\n  \"reuse_draws\": " << (reuse_draws ? "true" : "false");

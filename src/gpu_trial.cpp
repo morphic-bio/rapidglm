@@ -76,7 +76,8 @@ void record_peak(std::atomic<std::uint64_t> &peak, std::uint64_t value) {
     }
 }
 std::atomic<std::uint64_t> counted_pairs{0}, direct_pairs{0};
-std::atomic<std::uint64_t> empirical_pairs{0}, screen_stops{0}, result_bytes{0};
+std::array<std::atomic<std::uint64_t>, 3> legacy_ns{};
+std::atomic<std::uint64_t> legacy_pairs{0}, empirical_pairs{0}, screen_stops{0}, result_bytes{0};
 #define CHECK_GPU(expr)                                                                            \
     do {                                                                                           \
         const auto rc = (expr);                                                                    \
@@ -97,7 +98,7 @@ struct Module {
     CUfunction shuffle{}, scale{};
     CUfunction gaussian{}, bound{}, choose{}, generate{}, records{}, projected{}, empirical{},
         count_tails{}, pack{};
-    CUfunction fractional{};
+    CUfunction fractional{}, legacy_scores{};
     explicit Module(bool fractions = false) {
         cudaDeviceProp prop{};
         CHECK_GPU(cudaGetDeviceProperties(&prop, 0));
@@ -146,6 +147,7 @@ struct Module {
             CHECK_GPU(cuModuleGetFunction(&fractional, module, "fractional"));
             return;
         }
+        CHECK_GPU(cuModuleGetFunction(&legacy_scores, module, "legacy_scores"));
         CHECK_GPU(cuModuleGetFunction(&shuffle, module, "shuffle_gaussian"));
         CHECK_GPU(cuModuleGetFunction(&scale, module, "scale_gaussian"));
         CHECK_GPU(cuModuleGetFunction(&gaussian, module, "gaussian_max"));
@@ -330,7 +332,9 @@ void begin_screen() {
     variants = draws = batches = counted_pairs = direct_pairs = cache_passes = largest_cache_bytes =
         0;
     cached_tables = cached_bytes = table_hits = streamed_tables = max_cache_budget = 0;
-    fractional_pairs = 0;
+    for (auto &ns : legacy_ns)
+        ns = 0;
+    legacy_pairs = fractional_pairs = 0;
     resident_draws = empirical_pairs = screen_stops = result_bytes = 0;
     split_cache = false;
     using Key = std::tuple<CrtMode, bool, std::size_t, bool, bool, bool, bool>;
@@ -395,7 +399,15 @@ void write_record(std::ostream &out) {
         << (mode == Mode::nb ? ", \"nb_permutations\": " : ", \"crt_draws\": ") << draws.load()
         << ", \"variant_scores_screened\": " << variants.load();
     if (mode == Mode::crt) {
-        if (fractional_pairs.load())
+        if (legacy_pairs.load())
+            out << ", \"legacy_pairs\": " << legacy_pairs.load()
+                << ", \"legacy_fit_worker_seconds\": " << legacy_ns[LegacyTimer::fit].load() * 1e-9
+                << ", \"legacy_sampler_worker_seconds\": "
+                << legacy_ns[LegacyTimer::sample].load() * 1e-9
+                << ", \"legacy_score_worker_seconds\": "
+                << legacy_ns[LegacyTimer::score].load() * 1e-9
+                << ", \"legacy_rng\": \"host_mt19937\", \"legacy_scores\": \"cuda_fp64\"";
+        else if (fractional_pairs.load())
             out << ", \"fractional_pairs\": " << fractional_pairs.load()
                 << ", \"fractional_rng\": \"philox4x32-10\"";
         else if (draws.load())
@@ -425,7 +437,8 @@ void write_record(std::ostream &out) {
         out << ", \"target_limit\": " << crt_tuning.targets
             << ", \"score_limit\": " << crt_tuning.scores
             << ", \"pinned_results\": " << (crt_tuning.pinned ? "true" : "false");
-        const char *name = fractional_pairs.load()         ? "fractional"
+        const char *name = legacy_pairs.load()             ? "legacy"
+                           : fractional_pairs.load()       ? "fractional"
                            : crt_mode == CrtMode::original ? "original"
                            : crt_mode == CrtMode::sums     ? "sums"
                            : crt_mode == CrtMode::project  ? "project"
@@ -437,6 +450,60 @@ void write_record(std::ostream &out) {
             << ", \"screen_stops\": " << screen_stops.load();
     }
     out << "}";
+}
+
+LegacyTimer::~LegacyTimer() {
+    using namespace std::chrono;
+    legacy_ns[phase] += duration_cast<nanoseconds>(steady_clock::now() - start).count();
+}
+// Upload a target once. Any response worker can then read its immutable table.
+struct LegacyTable {
+    Buffer<std::uint64_t> offsets;
+    Buffer<std::uint32_t> indices;
+};
+std::shared_ptr<const LegacyTable> legacy_table(const CachedDraws &table) {
+    auto &w = worker();
+    auto result = std::make_shared<LegacyTable>();
+    std::vector<std::uint64_t> offsets(table.offsets.begin(), table.offsets.end());
+    result->offsets.send(offsets.data(), offsets.size(), w.stream);
+    if (!table.cells.empty())
+        result->indices.send(table.cells.data(), table.cells.size(), w.stream);
+    CHECK_GPU(cudaStreamSynchronize(w.stream));
+    return result;
+}
+ResampleResult legacy_crt(const BinaryScoreWorkspace &model, const LegacyTable &table,
+                          const ResampleOptions &options, double observed, bool upload) {
+    auto &w = worker();
+    LegacyTimer timer{LegacyTimer::score};
+    int p = model.columns;
+    require(p >= 1 && p <= 7 && model.stride == model.columns + 2 && model.scale == 1 &&
+                model.inverse.values.size() == model.columns * model.columns &&
+                std::all_of(model.correction.begin(), model.correction.end(),
+                            [](double c) { return c == 0; }),
+            "legacy CUDA requires a SCEPTRE NB score workspace");
+    if (upload) {
+        response(model.cells.data(), model.observations(), model.stride);
+        w.inverse.send(model.inverse.values.data(), p * p, w.stream);
+    }
+    auto offsets = table.offsets.data;
+    auto indices = table.indices.data;
+    detail::NullStages stages(options, observed);
+    do {
+        int first = stages.begin(), count = stages.end() - stages.begin();
+        w.sums.resize(count);
+        void *args[] = {&offsets, &indices, &w.cells.data, &w.inverse.data,
+                        &p,       &first,   &count,        &w.sums.data};
+        CHECK_GPU(cuLaunchKernel(module().legacy_scores, (count + 63) / 64, 1, 1, 64, 1, 1, 0,
+                                 w.stream, args, nullptr));
+        w.sums.receive(stages.null() + first, count, w.stream);
+        draws += count;
+        result_bytes += count * sizeof(double);
+        ++batches;
+    } while (!stages.next());
+    ++legacy_pairs;
+    if (stages.result().draws == legacy::pilot)
+        ++screen_stops;
+    return std::move(stages.result());
 }
 
 // The fractional sampler shares the worker stream but keeps its own small

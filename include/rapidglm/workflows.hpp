@@ -483,6 +483,17 @@ struct SceptreOptions {
     // A worker always admits at least one pair and one sampler block.
     std::size_t batch_workspace_bytes = std::size_t(2) << 30;
 
+    // Legacy SCEPTRE 0.99.0 high-MOI CRT. The package fixes its own seed.
+    void use_legacy() {
+        auto &r = resampling;
+        require(r.budgets == ResampleOptions{}.budgets ||
+                    r.budgets == std::vector<std::size_t>{legacy::pilot, legacy::fit} ||
+                    r.budgets == std::vector<std::size_t>{legacy::pilot, legacy::total},
+                "legacy uses 499 screening and 4999 fresh fitting draws");
+        r.budgets = {legacy::pilot, legacy::total};
+        r.fit_check = FitCheck::legacy;
+        r.seed = legacy::seed;
+    }
     FitCheck effective_fit_check() const {
         if (resampling.fit_check != FitCheck::sceptre_default)
             return resampling.fit_check;
@@ -492,9 +503,9 @@ struct SceptreOptions {
         return FitCheck::ks;
     }
     bool reuse_by_target() const {
-        return reuse_draws.value_or(!shared_screen && (!crt || !nt_controls) &&
-                                    resampling.approximate &&
-                                    effective_fit_check() == FitCheck::ks);
+        return reuse_draws.value_or(
+            !shared_screen && (!crt || !nt_controls) && resampling.approximate &&
+            (effective_fit_check() == FitCheck::ks || effective_fit_check() == FitCheck::legacy));
     }
     // Fit once on an explicit control panel, or apply a frozen rule before BH.
     // The collector is owned by the caller and lives for the duration of sceptre().
@@ -939,6 +950,24 @@ inline SceptreSetup sceptre_setup(const Matrix &design, const Responses &respons
                                   const std::vector<Pair> &pairs, const CellQC &qc,
                                   const SceptreOptions &o) {
     SceptreSetup setup;
+    if (o.effective_fit_check() == FitCheck::legacy) {
+#ifdef RAPIDGLM_CUDA_TRIAL
+        require(gpu_trial::mode != gpu_trial::Mode::crt ||
+                    (o.batch_scoring && design.cols <= 7 && design.rows <= 1000000),
+                "legacy CUDA requires batched scores, at most 7 columns and 1000000 cells");
+#endif
+        require(o.model.offset.empty() && o.model.weights.empty() && o.model.start.empty() &&
+                    !o.model.cox_reid,
+                "legacy SCEPTRE fits unweighted models without offsets or starts");
+        const auto &r = o.resampling;
+        require(o.high_moi && o.crt && !o.nt_controls && !o.fractional_assignments &&
+                    o.null_model == FitMethod::sceptre_null && o.reuse_by_target() &&
+                    !o.shared_screen && !r.sequential_screen && !r.early_stop && !r.prescreen &&
+                    r.screen == legacy::screen && r.approximate &&
+                    r.budgets == std::vector<std::size_t>{legacy::pilot, legacy::total},
+                "legacy requires high-MOI binary SCEPTRE CRT, complement controls, shared draws, "
+                "screen 0.02 and skew_normal without adaptive stopping");
+    }
     design.validate();
     responses.validate();
     assignments.validate();
@@ -1222,6 +1251,12 @@ inline Vector element_presence(const SparseCSC &assignments, const std::vector<s
 }
 inline FitResult sceptre_fit_null(const SceptreOptions &o, const Matrix &x, const Vector &y,
                                   const FitOptions &options) {
+    if (o.effective_fit_check() == FitCheck::legacy) {
+#ifdef RAPIDGLM_CUDA_TRIAL
+        gpu_trial::LegacyTimer timer{gpu_trial::LegacyTimer::fit};
+#endif
+        return legacy::response_null(x, y);
+    }
     return o.null_model == FitMethod::sceptre_null ? fit_sceptre_null(x, y, options)
                                                    : fit(x, y, options);
 }
@@ -1456,6 +1491,9 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         // propensities, so its CRT sampler is built once and shared (within
         // SceptreOptions::sampler_cache_bytes).
         std::once_flag sampler_ready;
+#ifdef RAPIDGLM_CUDA_TRIAL
+        std::shared_ptr<const gpu_trial::LegacyTable> legacy_device;
+#endif
         std::shared_ptr<const Sampler> sampler;
         // With reuse_draws: the target's draws by stage, stored on first use
         // (state 0 none, 1 being stored, 2 stored, 3 over the budget).
@@ -1524,7 +1562,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
 #else
     constexpr bool device_draws = false;
 #endif
-    const bool store_draws = reuse_draws && !device_draws;
+    const bool legacy_mode = o.effective_fit_check() == FitCheck::legacy;
+    const bool store_draws = reuse_draws && !device_draws && !legacy_mode;
     auto common_options = o.model;
     common_options.offset = subset(o.model.offset, cells);
     common_options.weights = subset(o.model.weights, cells);
@@ -1658,8 +1697,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     // compact coefficients and theta. Each worker reconstructs the per-cell
     // arrays on demand using the CPU scoring formulas.
     std::vector<FitResult> cuda_nulls;
-    const bool prefit = gpu_trial::mode == gpu_trial::Mode::crt && !o.fractional_assignments &&
-                        o.high_moi && o.crt && !o.nt_controls &&
+    const bool prefit = !legacy_mode && gpu_trial::mode == gpu_trial::Mode::crt &&
+                        !o.fractional_assignments && o.high_moi && o.crt && !o.nt_controls &&
                         o.null_model == FitMethod::sceptre_null && !shard.nulls &&
                         cells.size() <= 1000000 && common_design.cols <= 7 &&
                         gpu_trial::fit_allowed(common_design, common_options);
@@ -1864,7 +1903,14 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             po.weights.clear();
             po.start.clear();
             po.retain_observations = fitted != nullptr;
-            auto propensity = fit(x, labels(), po);
+            auto propensity = [&] {
+                if (!legacy_mode)
+                    return fit(x, labels(), po);
+#ifdef RAPIDGLM_CUDA_TRIAL
+                gpu_trial::LegacyTimer timer{gpu_trial::LegacyTimer::fit};
+#endif
+                return legacy::glm(x, labels(), Family::binomial);
+            }();
             if (fitted && !propensity.rank_deficient)
                 *fitted = std::move(propensity.fitted);
             target.propensity_status = propensity.status;
@@ -1895,6 +1941,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             return std::shared_ptr<const Sampler>(std::move(sampler));
         }
 #endif
+        if (legacy_mode)
+            return std::make_shared<const Sampler>(detail::legacy_sampler(probabilities));
         auto sampler = crt_sampler(std::move(probabilities), o.crt_draw);
         sampler.presence = std::move(values);
         return std::make_shared<const Sampler>(std::move(sampler));
@@ -1907,6 +1955,24 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     // the cache budget allows; null beyond the budget.
     auto shared_sampler = [&](TargetContext &target, const Matrix &x, Vector *fitted = nullptr) {
         std::call_once(target.sampler_ready, [&] {
+            if (legacy_mode) {
+#ifdef RAPIDGLM_CUDA_TRIAL
+                gpu_trial::LegacyTimer timer{gpu_trial::LegacyTimer::sample};
+#endif
+                auto table = build_sampler(target, x);
+                const auto used = table->legacy_draws->bytes();
+                const auto limit = std::min(o.draw_cache_bytes, o.sampler_cache_bytes);
+                require(used <= limit && draw_cache_used.fetch_add(used) <= limit - used,
+                        "legacy CRT draw table exceeds cache budget; use smaller target tiles "
+                        "or increase draw_cache_mb and sampler_cache_mb");
+#ifdef RAPIDGLM_CUDA_TRIAL
+                if (gpu_trial::mode == gpu_trial::Mode::crt)
+                    target.legacy_device = gpu_trial::legacy_table(*table->legacy_draws);
+#endif
+                target.sampler = std::move(table);
+                ++samplers_cached;
+                return;
+            }
             const std::size_t bytes =
                 crt_sampler_bytes(x.rows, o.crt_draw) +
                 (o.fractional_assignments ? target.presence.size() * sizeof(double) + x.rows : 0);
@@ -2065,6 +2131,10 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                 job->resampling.prescreen_test_id = screen.test;
             }
         }
+        if (legacy_mode) {
+            job->resampling.seed = legacy::seed;
+            job->resampling.test_id = 0;
+        }
         job->resampling.retain_null = o.pareto_controls || o.pareto_rule.has_value();
         job->resampling.parallel_draws = o.parallel_draws;
         detail::check_budgets(job->resampling);
@@ -2166,6 +2236,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     };
     auto stored_draws = [&](const PairJob &job, std::size_t first,
                             bool wait = false) -> const CachedDraws * {
+        if (job.sampler->legacy_draws)
+            return job.sampler->legacy_draws.get();
         const auto &budgets = job.resampling.budgets;
         std::size_t stage = 0;
         while (stage + 1 < budgets.size() && first >= budgets[stage])
@@ -2277,8 +2349,9 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         // The assignment fit clears response offsets, weights and starts.
         // For complement controls its X is shared across all target contexts.
         // Keep the native path for sharded fits and draws stored on the host.
-        if (!o.fractional_assignments && o.high_moi && !store_draws && !shard.tasks &&
-            !shard.propensities && gpu_trial::assignments_allowed(common_design, common_options)) {
+        if (!legacy_mode && !o.fractional_assignments && o.high_moi && !store_draws &&
+            !shard.tasks && !shard.propensities &&
+            gpu_trial::assignments_allowed(common_design, common_options)) {
             const auto p = common_design.cols;
             Vector xy(used.size() * p);
             parallel_for(used.size(), o.threads, [&](std::size_t q) {
@@ -2609,6 +2682,13 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                     continue;
                 const auto &r = job->resampling;
 #ifdef RAPIDGLM_CUDA_TRIAL
+                if (job->target->legacy_device) {
+                    const auto *model = job->binary;
+                    finish_pair(*job, gpu_trial::legacy_crt(*model, *job->target->legacy_device, r,
+                                                            job->statistic, model != resident));
+                    resident = model;
+                    continue;
+                }
                 if (fractional_gpu) {
                     const auto *model = job->binary;
                     finish_pair(*job, gpu_trial::fractional_crt(*model, *job->sampler, r,

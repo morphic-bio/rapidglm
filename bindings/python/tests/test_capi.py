@@ -313,6 +313,7 @@ class CAPI(unittest.TestCase):
     def test_sceptre_matches_cli(self):
         x, responses, assignments, guides, pairs, files = self.screen()
         cases = [
+            dict(moi="high", legacy=True, seed=37, threads=2),
             dict(moi="high", budgets=[199, 1999], seed=3, threads=4),
             dict(moi="high", budgets=[199, 1999], fit_check="strict", seed=3),
             dict(moi="high", budgets=[199, 1999], confirm_draws=9999, seed=3),
@@ -330,7 +331,10 @@ class CAPI(unittest.TestCase):
                 self.assertEqual(frame.attrs["discovery_rejections"], record["discovery_rejections"])
                 # hazard by default, thinned without AES instructions, as the CLI says.
                 self.assertEqual(record["crt_draw"], config.get("crt_draw", "hazard"))
-                self.assertIn(record["crt_draw_used"], ("hazard", "thinned", "direct"))
+                if config.get("legacy"):
+                    self.assertEqual(record["crt_draw_used"], "legacy_mt19937")
+                else:
+                    self.assertIn(record["crt_draw_used"], ("hazard", "thinned", "direct"))
                 self.assertEqual(frame.attrs["crt_draw_used"], record["crt_draw_used"])
 
     def test_sceptre_null_start_matches_cli(self):

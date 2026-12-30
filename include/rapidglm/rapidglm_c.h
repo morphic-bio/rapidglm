@@ -257,7 +257,9 @@ enum {
     RAPIDGLM_FIT_CHECK_STRICT = 0,
     RAPIDGLM_FIT_CHECK_KS = 1,
     /* SCEPTRE only. KS with shared target draws unless confirming small p-values. */
-    RAPIDGLM_FIT_CHECK_AUTO = 2
+    RAPIDGLM_FIT_CHECK_AUTO = 2,
+    /* High-MOI SCEPTRE only. Package CRT stream, independent fit and tail checks. */
+    RAPIDGLM_FIT_CHECK_LEGACY = 3
 };
 #define RAPIDGLM_CONFIRM_AUTO ((size_t)-1)
 /* With identity keys, shared draws depend on the seed and target (guide for
@@ -387,6 +389,8 @@ int rapidglm_sceptre_grid(const rapidglm_dense *design, const rapidglm_sparse *r
  * Scalars device_used, gpu_draws, gpu_batches, gpu_counted_pairs and
  * gpu_cache_passes report the backend and work actually offloaded. */
 enum { RAPIDGLM_CRT_ALIAS_PHILOX = 3, RAPIDGLM_CRT_HAZARD_PHILOX = 4 };
+/* Returned in crt_draw_used when legacy compatibility is active. */
+enum { RAPIDGLM_CRT_LEGACY_MT19937 = 5 };
 enum { RAPIDGLM_APPROXIMATE_AUTO = -1 };
 int rapidglm_sceptre_ex(const rapidglm_dense *design, const rapidglm_sparse *responses,
                         const rapidglm_sparse *assignments, size_t n_guides,

@@ -3,6 +3,7 @@
 #include "gpu_alias.hpp"
 #endif
 #include "inference.hpp"
+#include "legacy_sceptre.hpp"
 #include "sparse.hpp"
 #include <array>
 #if defined(__x86_64__) && !defined(RAPIDGLM_FORCE_PORTABLE) &&                                    \
@@ -398,6 +399,9 @@ class CounterRng {
         test_ = static_cast<std::uint32_t>(test);
         draw_ = static_cast<std::uint32_t>(draw);
     }
+    std::uint32_t draw_index() const {
+        return draw_;
+    }
     std::uint32_t next32() {
         if (cursor_ == 4 * lanes)
             refill();
@@ -563,6 +567,7 @@ struct PresenceValues {
 // CounterRng(seed, test, draw) returns it. Batches let a sampler walk its
 // arrays once for many draws instead of once per draw; resample() uses them
 // when present.
+struct CachedDraws;
 class Sampler {
     using Function =
         std::function<void(CounterRng &, std::vector<std::size_t> &, SamplerScratch &)>;
@@ -581,6 +586,8 @@ class Sampler {
 #endif
     // Set for a fractional exposure: gives the values of each draw's cells.
     std::shared_ptr<const detail::PresenceValues> presence;
+    // The package-compatible sampler allocates the whole target stream in cell order.
+    std::shared_ptr<const CachedDraws> legacy_draws;
     Sampler() = default;
     template <class F, std::enable_if_t<!std::is_same_v<std::decay_t<F>, Sampler> &&
                                             std::is_invocable_r_v<void, F &, CounterRng &,
@@ -703,7 +710,7 @@ enum class CrtDraw {
 // (detail::skew_normal_tail_is_sound), and a p-value beyond the reach of the
 // current budget is accepted only on the last budget (NullStages).
 // sceptre_default is resolved by SceptreOptions before running any pair.
-enum class FitCheck { strict, ks, sceptre_default };
+enum class FitCheck { strict, ks, sceptre_default, legacy };
 namespace detail {
 // Standard exponential variates by the ziggurat of Marsaglia & Tsang (2000,
 // doi:10.18637/jss.v005.i08) with 256 layers. One 64-bit word gives the layer
@@ -1792,6 +1799,18 @@ class NullStages {
                 out_.p_value = p;
                 stop = true;
             }
+        } else if (o_.fit_check == FitCheck::legacy) {
+            // Do not condition the fit or the empirical fallback on the screening sample.
+            require(null_.size() == legacy::total && begin() == legacy::pilot,
+                    "legacy CRT requires 499 screening and 4999 independent fitting draws");
+            Vector sample(null_.begin() + legacy::pilot, null_.end());
+            const double empirical = empirical_tail(sample, out_.statistic, o_.side);
+            const auto result =
+                legacy::tail(std::move(sample), out_.statistic, o_.side == Side::left,
+                             o_.side == Side::right, empirical);
+            out_.p_value = result.p;
+            out_.used_approximation = result.fitted;
+            stop = true;
         } else if (o_.approximate) {
             const bool strict = o_.fit_check == FitCheck::strict;
             Vector sorted;
@@ -1900,6 +1919,7 @@ struct CachedDraws {
     std::vector<std::size_t> offsets; // count + 1
     std::vector<std::uint32_t> cells;
     Vector values; // of `cells`, for a fractional exposure; else empty
+    CachedDraws() = default;
     CachedDraws(const Sampler &sampler, std::uint64_t seed_, std::uint64_t test_,
                 std::size_t first_, std::size_t count_, std::size_t observations)
         : seed(seed_), test(test_), first(first_), count(count_), offsets{0} {
@@ -1930,6 +1950,46 @@ struct CachedDraws {
     }
 };
 namespace detail {
+// Package-compatible CRT. Store a single compact draw table per target. It is
+// consumed by the normal scalar and batched score paths without another cache.
+inline Sampler legacy_sampler(const Vector &probability) {
+    require(probability.size() <= UINT32_MAX, "too many legacy CRT cells");
+    auto table = std::make_shared<CachedDraws>();
+    table->seed = legacy::seed;
+    table->count = legacy::total;
+    table->offsets.resize(legacy::total + 1);
+    static_assert(legacy::total <= UINT16_MAX);
+    std::vector<std::uint16_t> draws;
+    std::vector<std::size_t> starts(probability.size() + 1);
+    legacy::assignments(probability, [&](std::size_t draw, std::size_t cell) {
+        ++table->offsets[draw + 1];
+        ++starts[cell + 1];
+        draws.push_back(static_cast<std::uint16_t>(draw));
+    });
+    std::partial_sum(table->offsets.begin(), table->offsets.end(), table->offsets.begin());
+    std::partial_sum(starts.begin(), starts.end(), starts.begin());
+    auto cursor = table->offsets;
+    table->cells.resize(draws.size());
+    for (std::size_t i = 0; i < probability.size(); ++i)
+        for (auto k = starts[i]; k < starts[i + 1]; ++k)
+            table->cells[cursor[draws[k]]++] = static_cast<std::uint32_t>(i);
+    const auto get = [table](std::size_t d, std::vector<std::size_t> &out) {
+        require(d < table->count, "legacy CRT draw index out of range");
+        out.assign(table->cells.begin() + table->offsets[d],
+                   table->cells.begin() + table->offsets[d + 1]);
+    };
+    auto sampler =
+        Sampler::with_batch([get](CounterRng &rng, std::vector<std::size_t> &out,
+                                  SamplerScratch &) { get(rng.draw_index(), out); },
+                            [get](std::uint64_t, std::uint64_t, std::size_t first,
+                                  std::size_t count, std::vector<std::vector<std::size_t>> &out) {
+                                for (std::size_t i = 0; i < count; ++i)
+                                    get(first + i, out[i]);
+                            });
+    sampler.legacy_draws = std::move(table);
+    return sampler;
+}
+
 // Task-owned buffers for generating and scoring draws.
 struct DrawScratch {
     std::vector<std::vector<std::size_t>> selected;

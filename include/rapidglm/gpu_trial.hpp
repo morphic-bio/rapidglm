@@ -2,6 +2,7 @@
 #include "resampling.hpp"
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -108,6 +109,17 @@ const Vector &screen(const Matrix &x, const std::vector<const FitResult *> &null
                      const std::vector<const detail::Cholesky *> &factors, const Vector &g,
                      std::size_t m);
 void response(const double *cells, int n, int stride);
+// Concurrent worker durations, distinct from elapsed wall time.
+struct LegacyTimer {
+    enum Phase { fit, sample, score };
+    Phase phase;
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    ~LegacyTimer();
+};
+struct LegacyTable;
+std::shared_ptr<const LegacyTable> legacy_table(const CachedDraws &);
+ResampleResult legacy_crt(const BinaryScoreWorkspace &, const LegacyTable &,
+                          const ResampleOptions &, double observed, bool upload_response);
 const char *fractional_limit(std::size_t n, std::size_t columns, int threads);
 ResampleResult fractional_crt(const BinaryScoreWorkspace &, const Sampler &,
                               const ResampleOptions &, double observed, bool upload_response);

@@ -216,7 +216,7 @@ SceptreOptions sceptre_options(const rapidglm_sceptre_options &c, std::size_t ce
                                                                        : Integration::union_guides;
     o.resampling.side = side(c.side);
     o.resampling.approximate = c.approximate != 0;
-    if (c.fit_check != RAPIDGLM_FIT_CHECK_AUTO)
+    if (c.fit_check != RAPIDGLM_FIT_CHECK_AUTO && c.fit_check != RAPIDGLM_FIT_CHECK_LEGACY)
         o.resampling.fit_check = fit_check(c.fit_check);
     o.resampling.confirm = c.confirm_draws;
     budgets(o.resampling, c.budgets, c.n_budgets);
@@ -232,7 +232,10 @@ SceptreOptions sceptre_options(const rapidglm_sceptre_options &c, std::size_t ce
     o.max_mito = c.max_mito;
     o.threads = c.threads;
     o.bonferroni_adjustment = c.bonferroni != 0;
-    if (c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX || c.crt_draw == RAPIDGLM_CRT_HAZARD_PHILOX) {
+    if (c.fit_check == RAPIDGLM_FIT_CHECK_LEGACY) {
+        require(c.crt_draw >= 0 && c.crt_draw <= RAPIDGLM_CRT_LEGACY_MT19937, "invalid crt_draw");
+    } else if (c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX ||
+               c.crt_draw == RAPIDGLM_CRT_HAZARD_PHILOX) {
 #ifdef RAPIDGLM_CUDA_C_API
         require(o.crt, "Philox samplers require CRT");
         o.crt_draw = c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX ? CrtDraw::alias_philox
@@ -253,6 +256,8 @@ SceptreOptions sceptre_options(const rapidglm_sceptre_options &c, std::size_t ce
             "unknown null start");
     o.null_start = c.null_start == RAPIDGLM_NULL_START_COLD ? NullStart::cold : NullStart::refine;
     o.batch_scoring = c.batch_scoring != 0;
+    if (c.fit_check == RAPIDGLM_FIT_CHECK_LEGACY)
+        o.use_legacy();
     return o;
 }
 #ifdef RAPIDGLM_CUDA_C_API
@@ -291,11 +296,13 @@ struct ApplicationExecution {
 struct SceptreExecution : ApplicationExecution {
     void configure(SceptreOptions &o, const rapidglm_sceptre_options &c, int device, bool tier2,
                    const Matrix &x) {
+        require(!tier2 || c.fit_check != RAPIDGLM_FIT_CHECK_LEGACY,
+                "legacy cannot use adaptive CUDA options");
         const bool eligible =
             o.high_moi && o.crt && !o.nt_controls && o.batch_scoring && x.cols <= 7 &&
             x.rows <= 1000000 &&
-            (c.crt_draw == RAPIDGLM_CRT_HAZARD || c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX ||
-             c.crt_draw == RAPIDGLM_CRT_HAZARD_PHILOX);
+            (c.fit_check == RAPIDGLM_FIT_CHECK_LEGACY || c.crt_draw == RAPIDGLM_CRT_HAZARD ||
+             c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX || c.crt_draw == RAPIDGLM_CRT_HAZARD_PHILOX);
         select(device, eligible,
                "CUDA requires high-MOI batched CRT, complement controls, hazard "
                "or Philox sampling, <=7 design columns and <=1000000 cells");
@@ -325,6 +332,12 @@ struct SceptreExecution : ApplicationExecution {
         crt_mode = c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX ? CrtMode::fused : CrtMode::packed;
         philox_hazard = c.crt_draw != RAPIDGLM_CRT_HAZARD;
         configure_fits(true);
+        if (c.fit_check == RAPIDGLM_FIT_CHECK_LEGACY) {
+            crt_mode = CrtMode::original;
+            philox_hazard = false;
+            fit_mode = FitMode::cpu;
+            binomial_assignments = false;
+        }
         begin_screen();
 #endif
     }
@@ -1248,7 +1261,9 @@ int rapidglm_sceptre_ex(const rapidglm_dense *design, const rapidglm_sparse *res
         SceptreExecution execution;
         execution.configure(o, c, device, gasperini_tier2 != 0, x);
         const auto r = sceptre(x, y, a, guides, pairs, sceptre_qc(c, x.rows), o);
-        auto t = sceptre_table(r, c.crt_draw);
+        auto t = sceptre_table(r, c.fit_check == RAPIDGLM_FIT_CHECK_LEGACY
+                                      ? int(RAPIDGLM_CRT_LEGACY_MT19937)
+                                      : c.crt_draw);
         execution.record(*t);
         *result = t.release();
     });
@@ -1303,7 +1318,9 @@ int rapidglm_sceptre_grid_ex(const rapidglm_dense *design, const rapidglm_sparse
         SceptreExecution execution;
         execution.configure(o, c, device, gasperini_tier2 != 0, x);
         const auto r = sceptre_grid(x, y, a, guides, grid, sceptre_qc(c, x.rows), o);
-        auto t = sceptre_table(r.result, c.crt_draw);
+        auto t = sceptre_table(r.result, c.fit_check == RAPIDGLM_FIT_CHECK_LEGACY
+                                             ? int(RAPIDGLM_CRT_LEGACY_MT19937)
+                                             : c.crt_draw);
         execution.record(*t);
         if (tally) {
             auto counts = std::make_unique<rapidglm_table>();

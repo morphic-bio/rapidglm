@@ -364,6 +364,53 @@ pairs follow the family. The run record stores the keys, the family, and the
 pairs listed, passing pair QC and in each family (METHODS.md, Tests and
 effects).
 
+### SCEPTRE 0.99.0 compatibility
+
+Use the same high-MOI configuration, pairs, binary calls, covariates, cell order
+and QC settings. Select a fresh output prefix and checkpoint directory.
+
+```sh
+rapidglm sceptre config.json --legacy
+RAPIDGLM_GPU=crt rapidglm sceptre config.json --legacy
+```
+
+The JSON equivalent is `"legacy": true`. Python accepts `legacy=True` and R
+accepts `legacy=TRUE`. Both bindings accept `device="cuda"` on a CUDA build.
+The C option is `fit_check = RAPIDGLM_FIT_CHECK_LEGACY`. In C++, configure the
+high-MOI workflow and call `SceptreOptions::use_legacy()`.
+
+This mode implements the package's high-MOI conditional randomization test for
+binary guides, complement controls and a SCEPTRE negative-binomial response
+null. The 499-draw screen promotes empirical p-values at or below 0.02. The
+skew-normal fit and any empirical fallback use only the next 4,999 draws.
+The output therefore records 499 or 5,498 scores. For two-sided tests a
+rejected fit has a minimum empirical p-value of 0.0004. Keep the analysis
+family fixed when comparing adjusted values. RapidGLM still handles QC,
+effect estimation and multiple testing.
+
+The historical procedure replaces the default KS check, `crt_draw`, stream
+keys and user seed. A given target uses one shared MT19937 stream starting at
+4 in input cell order. The existing default budgets are accepted, and the run
+record reports the effective cumulative budgets `[499, 5498]` and
+`crt_draw_used: "legacy_mt19937"`. Changing the seed alone reproduces the
+same draws. A joint permutation of all cell-indexed inputs changes how the
+draw stream maps to cells while keeping each observation intact.
+
+Use skew-normal approximation, shared draws and no confirmation. Adaptive
+counting, sequential stopping, Pareto calibration, fractional assignments,
+offsets and strict fit checking are incompatible. The CPU fits the models,
+generates the target tables and evaluates the tails. CUDA scores the draws
+in FP64, with at most seven design columns and a million cells. The optional
+GPU record reports cumulative worker seconds for model fitting, sampling
+(including transfer) and scoring (including retrieval and tail evaluation).
+Workers can overlap. Use `sceptre_call_seconds` for elapsed workflow time.
+
+Each cached target needs about 4 bytes per selected cell across the 5,498
+draws plus offsets on the host and, for CUDA, on the device. For a large
+screen use `checkpoint_dir` and a `tile_targets` size that fits both. Start
+with 64 targets and reduce it for common guides or smaller cards.
+[Implementation and validation](../METHODS.md#legacy-high-moi-crt).
+
 **CPU defaults.** The skew-normal check uses `fit_check: "ks"` with shared
 draws by target and no confirmation. This approximates SCEPTRE's staging.
 The acceptance decisions and random streams can differ from SCEPTRE's.
