@@ -65,6 +65,69 @@ class AdaptiveEmpirical(unittest.TestCase):
             for key in ("response", "target", "draws", "p_value", "adjusted_p"):
                 self.assertEqual(a[key], b[key])
 
+    def test_dynamic_confirmation(self):
+        def read(name, suffix):
+            with (self.data.root / (name + suffix)).open() as f:
+                return list(csv.DictReader(f, delimiter="\t"))
+        options = dict(self.plan, dynamic_confirmation=True, estimation_seed=44)
+        rows, rec = self.execute("dynamic", **options)
+        self.assertEqual(rec["confirmation_cap"], 50000000)
+        self.assertEqual(rec["confirmation_confidence"], .999)
+        self.assertTrue(rec["dynamic_confirmation"])
+        x = read("dynamic", ".initial.tsv")
+        initial, _ = self.execute("initial", **dict(self.plan, confirmation_seed=44),
+                                  deep_confirmation=False)
+        for a, b in zip(x, initial, strict=True):
+            for key in ("target", "response", "p_value", "adjusted_p"):
+                self.assertEqual(a[key], b[key])
+        k = sum(float(v["adjusted_p"]) <= .1 for v in x)
+        self.assertGreater(k, 0)
+        self.assertEqual(k, rec["initial_calls"])
+        self.assertEqual(rec["frozen_cutoff"], .1*k/6)
+        checks = read("dynamic", ".bounds.tsv")
+        self.assertEqual(len(checks), 9)
+        trace = read("dynamic", ".dynamic.tsv")
+        for a, b in zip(trace, rows, strict=True):
+            self.assertEqual(a["target"], b["target"])
+            self.assertEqual(a["response"], b["response"])
+            self.assertIn(b["adjusted_p"], ("NA", "nan"))
+            self.assertEqual(int(a["call"]), float(b["p_value"]) <= rec["frozen_cutoff"])
+            for line in checks:
+                h = int(a["k_" + line["draws"]])
+                n = int(line["draws"])
+                if n > int(a["draws"]):
+                    self.assertEqual(h, -1)
+                else:
+                    self.assertGreaterEqual(h, 0)
+                    self.assertEqual(int(line["pass_max"]) < h < int(line["fail_min"]),
+                                     n < int(a["draws"]) or a["uncertain"] == "1")
+        self.assertEqual(sum(int(a["call"]) for a in trace), rec["discovery_rejections"])
+        [plan] = read("dynamic", ".plan.tsv")
+        self.assertEqual(rec["gpu_trial"]["crt_draws"], int(plan["first_draws"]) +
+                         sum(999999 + int(r["draws"]) for r in rows))
+        # A deliberately short cap forces a flagged decision. BH stays fixed.
+        extra = dict(options, confirmation_cap=9, confirmation_confidence=.99)
+        tiny, short = self.execute("tiny", **extra)
+        self.assertEqual(read("tiny", ".initial.tsv"), x)
+        self.assertEqual(short["frozen_cutoff"], rec["frozen_cutoff"])
+        self.assertEqual(short["uncertain_pairs"], len(tiny))
+        self.assertEqual(short["discovery_rejections"], 0)
+        with patch.dict(os.environ, RAPIDGLM_GPU_WORKSPACE_MB="0"):
+            host, cpu = self.execute("dynamicHost", **extra)
+        self.assertEqual(cpu["gpu_trial"]["mode"], "cpu")
+        self.assertEqual(host, tiny)
+        self.assertEqual(read("dynamicHost", ".dynamic.tsv"), read("tiny", ".dynamic.tsv"))
+
+    def test_invalid_dynamic(self):
+        base = dict(self.plan, dynamic_confirmation=True, estimation_seed=44)
+        for i, bad in enumerate([dict(confirmation_cap=0), dict(confirmation_cap=-1),
+                dict(confirmation_confidence=1), dict(confirmation_confidence="bad"),
+                dict(estimation_seed=43), dict(deep_confirmation=True),
+                dict(dynamic_confirmation=False)]):
+            with self.subTest(bad=bad):
+                proc, _, _ = self.data.sceptre_run(f"badDynamic{i}", self.cfg, **dict(base, **bad))
+                self.assertNotEqual(proc.returncode, 0)
+
     def test_samplers_over_the_cache_budget(self):
         rows, rec = self.execute("cached", **self.plan)
         self.assertEqual(rec["samplers"]["targets_rebuilt_per_pair"], 0)
@@ -213,7 +276,7 @@ class AdaptiveEmpirical(unittest.TestCase):
             assignments=self.data.file("sep.mtx",
                 f"%%MatrixMarket matrix coordinate integer general\n3 360 {len(calls)}\n"
                 + "".join(f"{i+1} {c+1} 1\n" for i, c in calls)),
-            pairs=self.data.pairs_file("sep.tsv", [(0, f"X{i}", "discovery") for i in range(3)]))
+            pairs=self.data.pairs_file("sep-input.tsv", [(0, f"X{i}", "discovery") for i in range(3)]))
         rows, rec = self.execute("sep", **self.plan)
         self.assertEqual(rows, [])
         self.assertEqual(rec["family_size"]["discovery"], 2)
@@ -221,6 +284,10 @@ class AdaptiveEmpirical(unittest.TestCase):
         with (self.data.root / "sep.failed.tsv").open() as f:
             failed = {r["target"]: r["status"] for r in csv.DictReader(f, delimiter="\t")}
         self.assertEqual(failed, {"X0": "propensity_separation", "X2": "failed_pair_qc"})
+        rows, empty = self.execute("none", dynamic_confirmation=True, estimation_seed=44, **self.plan)
+        self.assertEqual(rows, [])
+        self.assertEqual(empty["frozen_cutoff"], 0)
+        self.assertEqual(empty["discovery_rejections"], 0)
 
     def test_reject_incompatible_settings(self):
         for changes in (dict(confirmation_seed=self.cfg["seed"]), dict(gpu_direct=False),

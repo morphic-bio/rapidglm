@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.9.7 (2026-12-31)
+
+- Added optional dynamic confirmation to the adaptive CUDA CLI. A separate
+  stream estimates one BH cutoff before confirmation. Exact binomial
+  bounds stop clear decisions early. A configurable cap limits draws and
+  a flag identifies unresolved cases. See [usage](docs/GPU_ADAPTIVE.md#dynamic-confirmation).
 
 - Adaptive discovery tests now get at least 4,999,999 independent
   confirmation draws after the pilot. Set `deep_confirmation` to `false`

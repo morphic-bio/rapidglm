@@ -2871,6 +2871,14 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         row_task.resize(tasks.size());
         std::iota(row_task.begin(), row_task.end(), 0);
     }
+    // Stopped estimates are only for decisions at the previously frozen line.
+    double frozen_line = -1.;
+#ifdef RAPIDGLM_GPU_ADAPTIVE
+    frozen_line = gpu_trial::boundary.frozen_line;
+#endif
+    auto reject = [&](double p, double q) {
+        return frozen_line >= 0 ? p <= frozen_line : q <= o.alpha;
+    };
     for (auto kind :
          {PairKind::discovery, PairKind::negative_control, PairKind::positive_control}) {
         const auto family = static_cast<std::size_t>(kind);
@@ -2892,10 +2900,12 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         require(o.family_size[family] == 0 || o.family_size[family] >= p.size(),
                 "family_size is smaller than the pairs of its family");
         result.family_size[family] = o.family_size[family] ? o.family_size[family] : p.size();
-        auto q = adjust_pvalues(p, o.bonferroni_adjustment, result.family_size[family]);
+        auto q = frozen_line >= 0
+                     ? Vector(p.size(), nan)
+                     : adjust_pvalues(p, o.bonferroni_adjustment, result.family_size[family]);
         for (std::size_t j = 0; j < q.size(); ++j) {
             result.tests[indices[j]].adjusted_p = q[j];
-            if (q[j] <= o.alpha) {
+            if (reject(p[j], q[j])) {
                 if (kind == PairKind::discovery)
                     ++result.discovery_rejections;
                 else if (kind == PairKind::negative_control)
@@ -2921,7 +2931,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         // EffectFits::all would use, so their estimates are identical.
         std::vector<std::size_t> selected;
         for (std::size_t k = 0; k < result.tests.size(); ++k)
-            if (result.tests[k].status == "ok" && result.tests[k].adjusted_p <= o.alpha)
+            if (result.tests[k].status == "ok" &&
+                reject(result.tests[k].p_value, result.tests[k].adjusted_p))
                 selected.push_back(k);
         result.effects_on_cpu = selected.size();
 #ifdef RAPIDGLM_GPU_FITS

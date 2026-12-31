@@ -138,6 +138,10 @@ struct BoundaryPlan {
     enum Stage { off, select, confirm } stage = off;
     std::vector<std::size_t> checkpoints, min_count, budgets;
     std::vector<std::uint32_t> million;
+    // A negative line leaves fixed-budget confirmation and ordinary BH unchanged.
+    double frozen_line = -1.;
+    std::vector<int> pass, fail;
+    std::vector<std::vector<int>> trace;
 };
 inline BoundaryPlan boundary;
 inline constexpr std::size_t calibration_draws = 199999;
@@ -163,6 +167,12 @@ inline bool continue_at(std::size_t index, bool discovery, std::size_t stage, st
     const auto end = boundary.checkpoints.at(stage);
     if (boundary.stage == BoundaryPlan::select)
         return end < boundary.checkpoints.back() && count < boundary.min_count.at(stage);
+    if (boundary.frozen_line >= 0) {
+        require(discovery, "dynamic confirmation requires discovery pairs");
+        boundary.trace.at(index).at(stage) = int(count);
+        return int(count) > boundary.pass.at(stage) && int(count) < boundary.fail.at(stage) &&
+               end < boundary.checkpoints.back();
+    }
     const auto budget = boundary.budgets.at(index);
     if (discovery && end == 999999)
         boundary.million.at(index) = count;

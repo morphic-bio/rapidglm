@@ -7,7 +7,7 @@ the same. The C, Python and R interfaces do not expose this mode.
 
 ## Run
 
-Build the [CUDA CLI](../README.md#cuda-in-rapidglm-192). Start with a
+Build the [CUDA CLI](../README.md#cuda-in-rapidglm-197). Start with a
 [high-MOI SCEPTRE configuration](CLI.md) containing a count matrix,
 design, assignments, guides, an explicit pair list and a fresh output
 prefix. Add these fields, replacing the example planning values with
@@ -82,6 +82,57 @@ most seven design columns and one million cells.
    full number passing pair QC. Unselected pairs contribute no
    rejections. Controls have separate families and a 499-draw screen
    at 0.02 followed by up to 199,999 total draws.
+
+## Dynamic confirmation
+
+For a discovery-only pair list, add these fields to the example above.
+
+```json
+{
+  "dynamic_confirmation": true,
+  "estimation_seed": 789,
+  "confirmation_cap": 50000000,
+  "confirmation_confidence": 0.999
+}
+```
+
+Use distinct pilot, estimation and confirmation seeds. The cap and
+confidence shown are the defaults. The cap must be a positive integer
+below 2,147,483,647 and confidence must be strictly between zero and one.
+Omit `deep_confirmation` and Pareto options in this mode. The CUDA CLI's
+CPU fallback applies the same stopping rule.
+
+1. Run the usual screening pilot. Its planning threshold only routes pairs.
+2. Give every survivor 999,999 draws using `estimation_seed`. Apply BH
+   to these two-sided plus-one estimates with the full eligible family
+   size *m*. Screened pairs count as one. Freeze the line at
+   `alpha * initial_calls / m`. If there are no initial calls the line
+   is zero and no confirmation can pass.
+3. Start a fresh stream for every survivor using `confirmation_seed`.
+   Check both inclusive tails at 249,999, 499,999, 999,999, 1,999,999 and
+   4,999,999 draws, then double the total. Finish at the specified cap,
+   omitting checkpoints at or above it. For *M* looks allocate
+   `(1 - confirmation_confidence) / (4 * M)` to each endpoint of each
+   tail at each look. Invert exact binomial tests at half the frozen line.
+   Call when either upper bound is below that value. Rule out when both
+   lower bounds exceed it. At the cap, decide unresolved pairs by
+   `min(1, 2 * (rare + 1) / (draws + 1)) <= frozen_cutoff` and mark them
+   uncertain. The flag is independent of the chosen side.
+
+The error budget covers bound-based decisions for one pair conditional on
+the estimated line and independent draws. It excludes pilot losses,
+uncertainty in that line and forced decisions at the cap. A frozen-line
+comparison carries no new BH guarantee. Do not rerank the stopped estimates.
+
+- `.initial.tsv` gives the initial counts, raw and BH-adjusted values.
+  In dynamic mode `.million.tsv` records the estimation stream.
+- `.bounds.tsv` gives the exact integer cutoffs. `.dynamic.tsv` gives each
+  decision, uncertainty flag and cumulative smaller-tail counts. A value
+  of −1 denotes a checkpoint never reached.
+- The main output leaves `adjusted_p` missing. Only confirmed calls receive
+  effect fits. The run record reports the frozen cutoff, initial count,
+  cap, confidence, uncertain pairs and uncertain calls. The plan and route
+  files describe the pilot and maximum budget.
 
 ## Optional calibrated confirmation
 

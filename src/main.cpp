@@ -115,6 +115,16 @@ int main(int argc, char **argv) {
         require(!config.count("legacy") || command == "sceptre", "legacy is a sceptre setting");
         require(!legacy_flag || config.get<bool>("legacy", true), "conflicting legacy options");
         const bool adaptive = config.get<bool>("adaptive_empirical", false);
+        const bool dynamic = config.get<bool>("dynamic_confirmation", false);
+        require(!dynamic || (adaptive && config.count("estimation_seed") &&
+                             !config.count("deep_confirmation") && !config.count("pareto_rule") &&
+                             !config.count("pareto_controls") && !config.count("pareto_holdout")),
+                "dynamic_confirmation requires adaptive_empirical and estimation_seed without "
+                "fixed-depth or Pareto settings");
+        require(dynamic || (!config.count("estimation_seed") && !config.count("confirmation_cap") &&
+                            !config.count("confirmation_confidence")),
+                "estimation_seed, confirmation_cap and confirmation_confidence require "
+                "dynamic_confirmation");
         const bool gpu_direct = config.get<bool>("gpu_direct", adaptive);
         const bool tier2 = config.get<bool>("gasperini_tier2", false);
         if (legacy_mode) {
@@ -335,6 +345,8 @@ int main(int argc, char **argv) {
         std::string approx;
         std::size_t held_fitted = 0, held_excluded = 0;
         bool prior_exceeded = false;
+        double frozen_cutoff = 0.;
+        std::size_t initial_calls = 0, uncertain_calls = 0, uncertain_pairs = 0;
         std::vector<std::size_t> resolved_budgets;
         bool reuse_draws = false;
         std::string fit_check_name;
@@ -913,6 +925,10 @@ int main(int argc, char **argv) {
                 result = t3::run(config, prefix, design, counts, assignments, guides, qc, o,
                                  excluded, &depths, controls ? &controls->targets : nullptr);
                 prior_exceeded = depths.prior_exceeded;
+                frozen_cutoff = depths.frozen_cutoff;
+                initial_calls = depths.initial_calls;
+                uncertain_calls = depths.uncertain_calls;
+                uncertain_pairs = depths.uncertain_pairs;
                 sceptre_call_seconds =
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - call_start)
                         .count();
@@ -1313,7 +1329,7 @@ int main(int argc, char **argv) {
                 text << std::setprecision(15) << x;
                 return text.str();
             };
-            if (adaptive)
+            if (adaptive) {
                 record << ",\n  \"prior_exceeded\": " << (prior_exceeded ? "true" : "false")
                        << ",\n  \"confirmation_seed\": "
                        << config.get<std::uint64_t>("confirmation_seed")
@@ -1322,8 +1338,25 @@ int main(int argc, char **argv) {
                        << ",\n  \"stop_risk\": " << setting(config.get<double>("stop_risk", 0.005))
                        << ",\n  \"stop_margin\": "
                        << setting(config.get<double>("stop_margin", 1.5))
-                       << ",\n  \"deep_confirmation\": "
-                       << (config.get<bool>("deep_confirmation", true) ? "true" : "false");
+                       << ",\n  \"dynamic_confirmation\": " << (dynamic ? "true" : "false");
+                if (dynamic) {
+                    std::ostringstream exact;
+                    exact << std::setprecision(17) << frozen_cutoff;
+                    record << ",\n  \"estimation_seed\": "
+                           << config.get<std::uint64_t>("estimation_seed")
+                           << ",\n  \"estimation_draws\": 999999"
+                           << ",\n  \"confirmation_cap\": "
+                           << config.get<std::size_t>("confirmation_cap", 50000000)
+                           << ",\n  \"confirmation_confidence\": "
+                           << setting(config.get<double>("confirmation_confidence", .999))
+                           << ",\n  \"initial_calls\": " << initial_calls
+                           << ",\n  \"frozen_cutoff\": " << exact.str()
+                           << ",\n  \"uncertain_pairs\": " << uncertain_pairs
+                           << ",\n  \"uncertain_calls\": " << uncertain_calls;
+                } else
+                    record << ",\n  \"deep_confirmation\": "
+                           << (config.get<bool>("deep_confirmation", true) ? "true" : "false");
+            }
             record << ",\n  \"resampling_policy\": "
                    << (adaptive     ? "\"adaptive_empirical\""
                        : tier2      ? "\"gasperini_tier2\""

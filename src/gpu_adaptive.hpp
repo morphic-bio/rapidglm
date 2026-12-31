@@ -1,6 +1,7 @@
 #pragma once
 // Independent pilot and confirmation streams for high-MOI empirical CRTs.
 #include "crt_memory.hpp"
+#include "dynamic_confirmation.hpp"
 #include <boost/math/distributions/binomial.hpp>
 #include <charconv>
 #include <cmath>
@@ -81,6 +82,8 @@ std::size_t threshold(std::size_t n, double p, double risk) {
 struct Depths {
     std::size_t pilot, easy, hard, easy_limit;
     bool prior_exceeded = false;
+    double frozen_cutoff = 0.;
+    std::size_t initial_calls = 0, uncertain_pairs = 0, uncertain_calls = 0;
 };
 // The screen stops a pair at a checkpoint once its smaller tail count reaches
 // the first count that a pair `margin` times above the planning threshold
@@ -148,6 +151,21 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
     const auto planning_n = config.template get<std::size_t>("prior_m");
     const auto planning_r = config.template get<std::size_t>("prior_r");
     const auto confirm_seed = config.template get<std::uint64_t>("confirmation_seed");
+    const bool dynamic = config.template get<bool>("dynamic_confirmation", false);
+    DynamicOptions opts{};
+    if (dynamic) {
+        opts.estimate_seed = config.template get<std::uint64_t>("estimation_seed");
+        opts.cap = config.count("confirmation_cap")
+                       ? config.template get<std::size_t>("confirmation_cap")
+                       : 50000000;
+        opts.confidence = config.count("confirmation_confidence")
+                              ? config.template get<double>("confirmation_confidence")
+                              : .999;
+        require(opts.estimate_seed != confirm_seed && opts.estimate_seed != o.resampling.seed,
+                "pilot, estimation and confirmation seeds must differ");
+        require(opts.cap > 0 && opts.cap < INT32_MAX && opts.confidence > 0 && opts.confidence < 1,
+                "invalid confirmation cap or confidence");
+    }
     const auto t0 = o.alpha * planning_r / planning_n;
     require(t0 > 0, "adaptive planning threshold underflow");
     const auto budget = odd(7 / t0, 199999, 4999999);
@@ -199,6 +217,7 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
                 "held-out control targets must be separate from adaptive pairs");
         if (kind != "discovery") {
             require(kind == "negative" || kind == "positive", "bad control");
+            require(!dynamic, "dynamic confirmation supports discovery pairs only");
             controls.push_back(
                 {g, name,
                  kind == "negative" ? PairKind::negative_control : PairKind::positive_control});
@@ -352,8 +371,8 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
     // Keep the pilot and the independent confirmation prefix unchanged.
     // A smaller estimated cutoff can still require more than the floor.
     const auto minimum = config.template get<bool>("deep_confirmation", true) ? 4999999 : 999999;
-    const auto easy = odd(10 / t, minimum, 4999999);
-    const auto hard = odd(40 / t, minimum, 9999999);
+    const auto easy = dynamic ? opts.cap : odd(10 / t, minimum, 4999999);
+    const auto hard = dynamic ? opts.cap : odd(40 / t, minimum, 9999999);
     const auto final_cut = threshold(budget, stop.tail(t), stop.risk / plan.checkpoints.size());
     const auto light_max = std::max(0L, long(std::floor(t * (budget + 1) / 8.)) - 1);
     if (depths)
@@ -396,6 +415,53 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
     plan.million.assign(candidates, UINT32_MAX);
     plan.checkpoints.assign(ends.begin(), ends.end());
     plan.stage = gpu_trial::BoundaryPlan::confirm;
+    if (dynamic) {
+        auto estimation = initial;
+        estimation.resampling.seed = opts.estimate_seed;
+        estimation.resampling.budgets = {opts.initial};
+        estimation.family_size[0] = m;
+        plan.budgets.assign(candidates, opts.initial);
+        plan.checkpoints = {499, 199999, opts.initial};
+        auto first = sceptre(design, counts, assignments, guides, selected, qc, estimation);
+        require(first.tests.size() == candidates && first.pairs_passing_qc[0] == candidates &&
+                    first.family_size[0] == m,
+                "estimation family changed");
+        std::ofstream file(prefix + ".initial.tsv");
+        file << "target\tresponse\tstatistic\trare\tp_value\tadjusted_p\n" << std::setprecision(17);
+        for (std::size_t i = 0; i < candidates; ++i) {
+            const auto &v = first.tests[i];
+            require(v.target == selected[i].target && v.response == selected[i].response &&
+                        v.draws == opts.initial && !v.approximation && v.status == "ok" &&
+                        plan.million[i] != UINT32_MAX,
+                    "invalid initial estimate");
+            file << v.target << '\t' << v.response << '\t' << v.statistic << '\t' << plan.million[i]
+                 << '\t' << v.p_value << '\t' << v.adjusted_p << '\n';
+        }
+        file.close();
+        require(bool(file), "could not record initial estimates");
+        fits += first.null_fits;
+        plan.frozen_line = o.alpha * first.discovery_rejections / m;
+        if (depths) {
+            depths->initial_calls = first.discovery_rejections;
+            depths->frozen_cutoff = plan.frozen_line;
+        }
+        std::cerr << "ESTIMATED " << first.discovery_rejections << " cutoff "
+                  << std::setprecision(17) << plan.frozen_line << " elapsed " << elapsed()
+                  << std::endl;
+        plan.budgets.assign(candidates, hard);
+        plan.checkpoints.clear();
+        std::ofstream bounds(prefix + ".bounds.tsv");
+        bounds << "draws\tpass_max\tfail_min\n";
+        for (auto b : exact_looks(plan.frozen_line, opts)) {
+            plan.checkpoints.push_back(b.draws);
+            plan.pass.push_back(b.pass_max);
+            plan.fail.push_back(b.fail_min);
+            bounds << b.draws << '\t' << b.pass_max << '\t' << b.fail_min << '\n';
+        }
+        bounds.close();
+        require(bool(bounds), "could not record confirmation bounds");
+        plan.trace.assign(candidates, std::vector<int>(plan.checkpoints.size(), -1));
+    }
     o.resampling.seed = confirm_seed;
     o.resampling.budgets = {hard};
     o.resampling.screen = 0;
@@ -405,14 +471,50 @@ SceptreResult run(const Config &config, const std::string &prefix, const Matrix 
     require(result.pairs_passing_qc[0] == candidates && result.tests.size() == selected.size() &&
                 result.family_size[0] == m,
             "adaptive_empirical unexpected confirmation QC");
+    std::ofstream trace;
+    if (dynamic) {
+        trace.open(prefix + ".dynamic.tsv");
+        trace << "target\tresponse\tstatistic\tdraws\trare\tcall\tuncertain";
+        for (auto n : plan.checkpoints)
+            trace << "\tk_" << n;
+        trace << '\n' << std::setprecision(17);
+    }
     for (std::size_t i = 0; i < candidates; ++i) {
         auto &v = result.tests[i];
+        if (dynamic) {
+            const auto &h = plan.trace[i];
+            std::size_t j = 0;
+            while (j + 1 < h.size() && h[j + 1] >= 0)
+                ++j;
+            require(h[j] >= 0 && v.draws == plan.checkpoints[j] && v.target == selected[i].target &&
+                        v.response == selected[i].response && !std::isfinite(v.adjusted_p) &&
+                        std::abs(v.p_value - std::min(1., 2. * (h[j] + 1.) / (v.draws + 1.))) <
+                            1e-12,
+                    "dynamic trace mismatch");
+            bool uncertain = h[j] > plan.pass[j] && h[j] < plan.fail[j];
+            require(!uncertain || v.draws == hard, "premature confirmation stop");
+            bool call = v.p_value <= plan.frozen_line;
+            if (depths && uncertain) {
+                depths->uncertain_pairs++;
+                depths->uncertain_calls += call;
+            }
+            trace << v.target << '\t' << v.response << '\t' << v.statistic << '\t' << v.draws
+                  << '\t' << h[j] << '\t' << call << '\t' << uncertain;
+            for (auto count : h)
+                trace << '\t' << count;
+            trace << '\n';
+            plan.budgets[i] = v.draws;
+        }
         const bool fitted = o.pareto_rule && fitted_tail(v.pareto_status);
         require(v.draws == plan.budgets[i] && v.approximation == fitted &&
                     std::isfinite(v.p_value) && (!o.pareto_rule || std::isfinite(v.native_p)) &&
                     (v.status == "ok" || v.status == "ok_effect_boundary" ||
                      v.status == "ok_effect_fit_failed"),
                 "wrong confirmation depth");
+    }
+    if (dynamic) {
+        trace.close();
+        require(bool(trace), "could not record dynamic decisions");
     }
     std::ofstream baseline(prefix + ".million.tsv");
     baseline << "index\trare\n";
