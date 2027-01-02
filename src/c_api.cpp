@@ -358,6 +358,8 @@ struct SceptreExecution : ApplicationExecution {
             fit_mode = FitMode::cpu;
             binomial_assignments = false;
         }
+        // legacy_gpu also draws a target assigned in many cells on the device.
+        direct_enabled = legacy_gpu && c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX;
         begin_screen();
 #endif
     }
@@ -448,7 +450,8 @@ std::unique_ptr<rapidglm_table> sceptre_table(const SceptreResult &r, int crt_dr
                   {"null_cold_refits", static_cast<double>(r.null_cold_refits)},
                   {"gpu_effect_fits", static_cast<double>(r.effects_on_gpu)},
                   {"cpu_effect_fits", static_cast<double>(r.effects_on_cpu)},
-                  {"legacy_bounded_nulls", static_cast<double>(r.legacy_bounded_nulls)}};
+                  {"legacy_bounded_nulls", static_cast<double>(r.legacy_bounded_nulls)},
+                  {"legacy_dense_pairs", static_cast<double>(r.legacy_dense_pairs)}};
     t->scalars.emplace_back("division_mode", static_cast<int>(vmath::division_mode()));
     // By kind, in the order of RAPIDGLM_PAIR_*.
     const auto by_kind = [&](const char *name, const std::array<std::size_t, 3> &counts) {

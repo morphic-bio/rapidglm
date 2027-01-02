@@ -120,9 +120,9 @@ struct Module {
 #ifdef RAPIDGLM_GPU_ADAPTIVE
         if (boundary.stage != BoundaryPlan::off)
             options.push_back("-DRAPIDGLM_WARP_PROJECTION");
+#endif
         if (direct_enabled)
             options.push_back("-DDIRECT_CRT");
-#endif
         nvrtcProgram prog{};
         CHECK_GPU(nvrtcCreateProgram(&prog, source, "trial.cu", 0, nullptr, nullptr));
         try {
@@ -338,10 +338,11 @@ void begin_screen() {
     resident_draws = empirical_pairs = screen_stops = result_bytes = 0;
     split_cache = false;
     using Key = std::tuple<CrtMode, bool, std::size_t, bool, bool, bool, bool>;
+    const bool direct = direct_enabled;
 #ifdef RAPIDGLM_GPU_ADAPTIVE
-    const bool direct = direct_enabled, warp = boundary.stage != BoundaryPlan::off;
+    const bool warp = boundary.stage != BoundaryPlan::off;
 #else
-    const bool direct = false, warp = false;
+    const bool warp = false;
 #endif
     static std::map<Key, std::unique_ptr<Module>> modules;
     auto &entry = modules[{crt_mode, philox_hazard, crt_tuning.targets, crt_tuning.counts,
@@ -359,6 +360,7 @@ void end_screen() noexcept {
     binomial_assignments = philox_hazard = false;
     crt_mode = CrtMode::original;
     crt_tuning = {};
+    direct_enabled = false;
 }
 CrtStats crt_stats() {
     return {draws.load(), batches.load(), counted_pairs.load(), cache_passes.load(),

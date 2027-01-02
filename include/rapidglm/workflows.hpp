@@ -582,6 +582,9 @@ struct SceptreResult {
     // legacy_gpu: device fits of response nulls whose size, by the package's
     // estimate, is at one of its bounds (legacy::size_min, legacy::size_max).
     std::size_t legacy_bounded_nulls = 0;
+    // legacy_gpu: pairs of targets assigned in a sixteenth of the cells or
+    // more, whose draws the device makes cell by cell.
+    std::size_t legacy_dense_pairs = 0;
 };
 namespace detail {
 // The O(p^2) part of a response's score state with complement controls: the
@@ -1596,6 +1599,17 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     // the tail rule (FitCheck::legacy) and takes every other path of the
     // default CUDA workflow.
     const bool legacy_mode = o.legacy_replay();
+#ifdef RAPIDGLM_CUDA_TRIAL
+    // legacy_gpu makes every draw on the device. A target assigned in a
+    // sixteenth of the cells or more has no alias table, so its sampler keeps
+    // the probabilities of the cells and the fused kernel draws each cell.
+    const CrtDraw sampler_draw = o.legacy_device && o.crt_draw == CrtDraw::alias_philox
+                                     ? CrtDraw::alias_philox_direct
+                                     : o.crt_draw;
+    std::atomic<std::size_t> legacy_dense{0};
+#else
+    const CrtDraw sampler_draw = o.crt_draw;
+#endif
     require(!o.legacy_device || (device_draws && reuse_draws && !shard.tasks && !shard.results &&
                                  !shard.nulls && !shard.propensities),
             "legacy_gpu draws and fits on the device: it needs batched scores, at most 7 design "
@@ -1993,7 +2007,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
 #endif
         if (legacy_mode)
             return std::make_shared<const Sampler>(detail::legacy_sampler(probabilities));
-        auto sampler = crt_sampler(std::move(probabilities), o.crt_draw);
+        auto sampler = crt_sampler(std::move(probabilities), sampler_draw);
         sampler.presence = std::move(values);
         return std::make_shared<const Sampler>(std::move(sampler));
     };
@@ -2024,7 +2038,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                 return;
             }
             const std::size_t bytes =
-                crt_sampler_bytes(x.rows, o.crt_draw) +
+                crt_sampler_bytes(x.rows, sampler_draw) +
                 (o.fractional_assignments ? target.presence.size() * sizeof(double) + x.rows : 0);
             if (bytes <= o.sampler_cache_bytes &&
                 sampler_cache_used.fetch_add(bytes) + bytes <= o.sampler_cache_bytes) {
@@ -2473,8 +2487,9 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             parallel_for(used.size(), o.threads, prepare_target);
 #ifdef RAPIDGLM_CUDA_TRIAL
         if (o.legacy_device) {
-            // A target assigned in a sixteenth of the cells or more takes the
-            // direct sampler, whose draws the host makes.
+            // Only the fused kernel of alias_philox draws a target assigned in
+            // a sixteenth of the cells or more. The packed kernel of
+            // hazard_philox has no table for it.
             std::size_t host = 0;
             for (auto k : used) {
                 const auto &sampler = target_contexts[k]->sampler;
@@ -2483,8 +2498,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             if (host)
                 throw std::invalid_argument(
                     "legacy_gpu: " + std::to_string(host) +
-                    " target(s) are assigned in too many cells for the device sampler, and "
-                    "their draws would be made on the host; use legacy");
+                    " target(s) are assigned in a sixteenth of the cells or more, and "
+                    "hazard_philox has no device sampler for them; use crt_draw alias_philox");
         }
         // A response may have few pairs while its targets recur in many other
         // responses. Rank the shared samplers by expected use across this run.
@@ -2790,6 +2805,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                     }
                     requests.push_back({job->sampler->hazard, &r, job->statistic,
                                         tasks[task_id].pair.kind == PairKind::discovery});
+                    if (o.legacy_device && job->sampler->hazard->direct_probabilities)
+                        ++legacy_dense;
 #ifdef RAPIDGLM_GPU_ADAPTIVE
                     requests.back().pair_index = task_id;
 #endif
@@ -2819,7 +2836,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                     (draws + job->options.offset.size() + job->options.weights.size() +
                      job->g.size()) *
                         sizeof(double) +
-                    (job->target->sampler ? 0 : crt_sampler_bytes(cells.size(), o.crt_draw));
+                    (job->target->sampler ? 0 : crt_sampler_bytes(cells.size(), sampler_draw));
                 if (!jobs.empty() && (pending >= limit || bytes > limit - pending)) {
                     score_jobs(jobs);
                     jobs.clear();
@@ -2910,6 +2927,9 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     result.null_fits = null_fits;
 #ifdef RAPIDGLM_GPU_FITS
     result.legacy_bounded_nulls = legacy_bounded;
+#endif
+#ifdef RAPIDGLM_CUDA_TRIAL
+    result.legacy_dense_pairs = legacy_dense;
 #endif
     result.null_start_used = refine ? NullStart::refine : NullStart::cold;
     result.null_refined = null_refined;

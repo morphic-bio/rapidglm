@@ -134,6 +134,9 @@ struct CrtJob {
     std::size_t pair_index = 0;
 #endif
 };
+// The fused kernel also draws the cells of a target one by one: gpu_direct,
+// and legacy_gpu for a target assigned in a sixteenth of the cells or more.
+inline bool direct_enabled = false;
 #ifdef RAPIDGLM_GPU_ADAPTIVE
 // The adaptive workflow configures these between screening and confirmation.
 struct BoundaryPlan {
@@ -160,7 +163,6 @@ inline void retain_scores(ResampleResult &result, const double *scores, std::siz
     prefix.reserve(end);
     prefix.insert(prefix.end(), scores, scores + length);
 }
-inline bool direct_enabled = false;
 inline const char *cpu_reason = nullptr;
 
 // Keep both backends on identical pilot and confirmation stopping rules.

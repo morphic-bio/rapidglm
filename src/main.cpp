@@ -191,8 +191,12 @@ int main(int argc, char **argv) {
         require(adaptive || (!config.count("stop_risk") && !config.count("stop_margin") &&
                              !config.count("deep_confirmation")),
                 "stop_risk, stop_margin and deep_confirmation require adaptive_empirical");
-#ifdef RAPIDGLM_GPU_ADAPTIVE
-        gpu_trial::direct_enabled = gpu_direct;
+#ifdef RAPIDGLM_CUDA_TRIAL
+        // legacy_gpu draws every target on the device, so its fused kernel
+        // also has the draws of a target assigned in many cells.
+        gpu_trial::direct_enabled =
+            gpu_direct ||
+            (legacy_gpu && config.get<std::string>("crt_draw", "alias_philox") == "alias_philox");
 #endif
         if (config.count("gpu_large_batch")) {
             require(command == "sceptre" && gpu_crt,
@@ -354,7 +358,8 @@ int main(int argc, char **argv) {
         std::size_t failures = 0, retained = responses.rows, calibration = 0, power = 0,
                     discoveries = 0, samplers_cached = 0, samplers_rebuilt = 0,
                     sampler_cache_mb = 0, null_fits = 0, null_refined = 0, null_cold_refits = 0,
-                    legacy_bounded_nulls = 0, effects_on_gpu = 0, effects_on_cpu = 0;
+                    legacy_bounded_nulls = 0, legacy_dense_pairs = 0, effects_on_gpu = 0,
+                    effects_on_cpu = 0;
         // The null start of NT-control pairs (sceptre): asked for and used.
         const auto null_start = config.get<std::string>("null_start", "refine");
         bool null_start_refine_used = false;
@@ -997,6 +1002,7 @@ int main(int argc, char **argv) {
                 null_refined = result.null_refined;
                 null_cold_refits = result.null_cold_refits;
                 legacy_bounded_nulls = result.legacy_bounded_nulls;
+                legacy_dense_pairs = result.legacy_dense_pairs;
             } else {
                 tiled.emplace();
                 tiled->directory = checkpoint;
@@ -1305,7 +1311,8 @@ int main(int argc, char **argv) {
                 record << ",\n  \"legacy\": true,\n  \"crt_seed_used\": 4";
             else if (legacy_gpu)
                 record << ",\n  \"legacy_gpu\": true,\n  \"crt_seed_used\": " << seed
-                       << ",\n  \"legacy_bounded_nulls\": " << legacy_bounded_nulls;
+                       << ",\n  \"legacy_bounded_nulls\": " << legacy_bounded_nulls
+                       << ",\n  \"legacy_dense_pairs\": " << legacy_dense_pairs;
             record << ",\n  \"approximation\": ";
             io::quoted(record, approx);
             record << ",\n  \"budgets\": [";

@@ -9,6 +9,9 @@ tests read this from the run record, so a change that sends any of them back to
 the CPU fails here. The replay of the package on the host is legacy, a separate
 mode.
 
+A target assigned in a sixteenth of the cells or more has no alias table. The
+device draws each of its cells, so its pairs stay on the device too.
+
 The size of a response model is the package's estimate, not the
 maximum-likelihood value: its starting value, steps, stopping rule, fallbacks
 and bounds, computed on the device.
@@ -30,6 +33,9 @@ GENES = len(test_gpu_effects.MEANS)
 HOST_KEYS = ("legacy_pairs", "legacy_rng", "legacy_scores", "legacy_fit_worker_seconds",
              "legacy_sampler_worker_seconds", "legacy_score_worker_seconds")
 SPARSE, FLAT = 0, 1
+# Shares of the cells given to the first targets in the dense screen. A
+# target in a sixteenth of the cells or more has no alias table.
+SHARES = (0.1, 0.4)
 
 
 def hard_counts(x):
@@ -123,6 +129,60 @@ class LegacyGpu(unittest.TestCase):
         self.assertEqual(record["gpu_assignment"]["cpu_retries"], 0)
         # Effect models of the discoveries: on the device.
         self.effects.on_gpu(rows, record, log)
+        # Every target here is in a twentieth of the cells and has an alias table.
+        self.assertEqual(record["legacy_dense_pairs"], 0)
+
+    def dense_assignments(self):
+        """The assignments with the first targets spread over SHARES of the cells."""
+        lines = pathlib.Path(self.config["assignments"]).read_text().splitlines()
+        targets, cells, _ = map(int, lines[1].split())
+        calls = {tuple(map(int, line.split()[:2])) for line in lines[2:]}
+        rng = random.Random(7)
+        for t, share in enumerate(SHARES):
+            calls |= {(t + 1, i + 1) for i in range(cells) if rng.random() < share}
+        return self.data.file("dense.mtx", "\n".join(
+            [lines[0], f"{targets} {cells} {len(calls)}"] +
+            [f"{t} {i} 1" for t, i in sorted(calls)]) + "\n")
+
+    def test_targets_in_many_cells_are_drawn_on_the_device(self):
+        config = dict(self.config, assignments=self.dense_assignments())
+        rows, record, _ = self.effects.run_screen("dense", config, legacy_gpu=True)
+        self.assertTrue(all(r["status"] == "ok" for r in rows))
+        self.assertEqual(len(rows), GENES * TARGETS)
+        dense = {f"T{t}" for t in range(len(SHARES))}
+        with self.subTest("no draw and no fit leaves the device"):
+            self.assertEqual(record["legacy_dense_pairs"], GENES * len(SHARES))
+            trial = record["gpu_trial"]
+            self.assertEqual(trial["crt_mode"], "fused")
+            self.assertEqual(trial["crt_draws"], sum(int(r["draws"]) for r in rows))
+            self.assertEqual({int(r["draws"]) for r in rows if r["target"] in dense},
+                             {499, 5498})
+            for key in HOST_KEYS:
+                self.assertNotIn(key, trial)
+            self.assertEqual(record["gpu_fit"]["attempted"], GENES)
+            self.assertEqual(record["gpu_fit"]["cpu_retries"], 0)
+            self.assertEqual(record["gpu_assignment"]["attempted"], TARGETS)
+            self.assertEqual(record["gpu_assignment"]["cpu_retries"], 0)
+            self.assertEqual(record["effects_fitted"]["cpu"], 0)
+        # The probabilities of a dense target reach the device with the tables
+        # of the sweep, with each batch, or by groups of targets: one table.
+        for name, env, passes in (
+                ("streamed", dict(RAPIDGLM_GPU_ALIAS_CACHE_MB="0"), 1),
+                ("grouped", dict(RAPIDGLM_GPU_CRT_LOW_VRAM="1",
+                                 RAPIDGLM_GPU_ALIAS_CACHE_MB="1"), 2)):
+            with self.subTest(tables=name):
+                again, other, _ = self.effects.run_screen(name, config, legacy_gpu=True, env=env)
+                self.assertEqual(other["gpu_trial"]["alias_passes"], passes)
+                self.assertEqual(other["legacy_dense_pairs"], GENES * len(SHARES))
+                self.assertEqual(rows, again)
+        with self.subTest("the statistics are those of the replay"):
+            replay, _, _ = self.effects.run_screen("dense_replay", config, gpu=False,
+                                                   legacy=True, effect_fits="none")
+            self.same_statistics(rows, replay)
+        with self.subTest("hazard_philox has no kernel for these targets"):
+            self.refused("packed", "hazard_philox has no device sampler for them",
+                         legacy_gpu=True, crt_draw="hazard_philox",
+                         assignments=config["assignments"])
 
     def test_settings_that_need_the_host_are_refused(self):
         # Fits on the CPU, draws on the CPU, or no device at all: an error, not a slower run.
