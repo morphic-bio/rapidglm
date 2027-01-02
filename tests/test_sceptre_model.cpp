@@ -386,3 +386,24 @@ BOOST_AUTO_TEST_CASE(sceptre_legacy_screens_then_discards_pilot) {
     o.resampling.budgets = {199, 499};
     BOOST_CHECK_THROW(o.use_legacy(), std::invalid_argument);
 }
+
+// The device mode has the stages and the tail rule of the replay, and keeps
+// the seed of the run: its draws are not the package's.
+BOOST_AUTO_TEST_CASE(sceptre_legacy_gpu_keeps_stages_and_the_seed) {
+    SceptreOptions replay, device;
+    replay.resampling.seed = device.resampling.seed = 77;
+    replay.use_legacy();
+    device.use_legacy_gpu();
+    BOOST_TEST(replay.legacy_replay());
+    BOOST_TEST(!replay.legacy_device);
+    BOOST_TEST(replay.resampling.seed == legacy::seed);
+    BOOST_TEST(!device.legacy_replay());
+    BOOST_TEST(device.legacy_device);
+    BOOST_TEST(device.resampling.seed == 77u);
+    BOOST_CHECK(device.effective_fit_check() == FitCheck::legacy);
+    BOOST_TEST(device.resampling.budgets == replay.resampling.budgets,
+               boost::test_tools::per_element());
+    BOOST_TEST(device.resampling.screen == legacy::screen);
+    BOOST_TEST(device.reuse_by_target());
+    BOOST_TEST(!SceptreOptions{}.legacy_replay());
+}

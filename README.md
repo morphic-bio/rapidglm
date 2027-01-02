@@ -48,6 +48,9 @@ stream. The default remains fixed-budget counting after the pilot.
   for its high-MOI CRT, fixed random stream, independent second stage and
   tail checks. CUDA scores the draws. The host fits the models, draws
   assignments and evaluates the tails.
+  [`sceptre --legacy-gpu`](docs/CLI.md#the-same-procedure-on-the-gpu---legacy-gpu)
+  runs the same procedure with the draws generated and the models fitted on
+  the GPU, from the seed of the run.
 
 - **Model fits on the GPU by default.** `RAPIDGLM_GPU=crt` now also runs the
   [guide assignment, null and effect fits](docs/GPU_CRT.md#model-fits-on-the-gpu)

@@ -411,6 +411,83 @@ screen use `checkpoint_dir` and a `tile_targets` size that fits both. Start
 with 64 targets and reduce it for common guides or smaller cards.
 [Implementation and validation](../METHODS.md#legacy-high-moi-crt).
 
+#### The same procedure on the GPU (`--legacy-gpu`)
+
+`--legacy` replays the package: its random numbers and fits that follow R's,
+made on the CPU. `--legacy-gpu` runs the same procedure with RapidGLM's own
+draws and fits on the device. It is the faster of the two and needs a CUDA
+build with GPU fits.
+
+```sh
+RAPIDGLM_GPU=crt rapidglm sceptre config.json --legacy-gpu
+```
+
+The JSON equivalent is `"legacy_gpu": true`. Python accepts
+`legacy_gpu=True` and R accepts `legacy_gpu=TRUE`, both with `device="cuda"`.
+The C option is `fit_check = RAPIDGLM_FIT_CHECK_LEGACY_GPU` with a Philox
+sampler and the CUDA device. In C++ call
+`SceptreOptions::use_legacy_gpu()`. The two modes exclude each other.
+
+| | `--legacy` | `--legacy-gpu` |
+|---|---|---|
+| Stages | 499-draw screen at 0.02, then 4,999 fresh draws | the same |
+| Tail | the package's skew-normal rule and empirical fallback | the same |
+| Draws | MT19937 from seed 4, generated on the CPU, shared by target | Philox, generated on the device from `seed`, shared by target |
+| Assignment and response models | fitted on the CPU as R fits them | fitted on the device |
+| Effects | fitted on the CPU | fitted on the device |
+| Result | the package's draws for the same cell order | the same distribution of draws from another stream |
+
+- The draws have the law of the package's: each cell is assigned independently
+  with its fitted probability. They come from another generator, so p-values
+  differ from the package's as they do under another random stream: pairs at
+  the screening or the significance threshold can change sides, and the
+  package's rule can accept a fitted curve on one set of draws and reject it
+  on another. Changing `seed` changes the draws.
+- `crt_draw` is `alias_philox` (the default in this mode) or `hazard_philox`.
+- The response model is the package's: Poisson coefficients, then the
+  package's estimate of the negative-binomial size, computed on the device in
+  the package's order. Newton steps in the size start from
+  n / sum((y / mu - 1)^2), first on the likelihood and then on the moment
+  equation. An estimate is taken when a step is at most 2^-13; otherwise the
+  starting value is. The value is bounded to 0.01 and 1,000, and
+  `legacy_bounded_nulls` in the run record counts the fits at a bound.
+- This estimate is not always the maximum-likelihood size, which the default
+  workflow keeps. For a sparse gene with a count in a cell of very low fitted
+  mean the starting value is near zero, the first step is below the tolerance
+  and the result is the lower bound 0.01. For counts that vary no more than
+  Poisson counts neither estimate converges and the result is the starting
+  value. `--legacy-gpu` returns these values as `--legacy` does.
+- Statistics agree with `--legacy` to the precision of the two Poisson fits:
+  over the 7,418 genes of a subset of the Gasperini screen the largest
+  absolute difference was 1.2e-6. Against the output of SCEPTRE 0.99.0
+  itself, on the 27.2 million tested pairs of the Gasperini test set, no
+  statistic differed by more than 0.001 and 99.99% agreed within 2.4e-7.
+  One kind of gene can differ. When the
+  likelihood steps reach sizes of a million or more without an estimate
+  (counts that vary no more than Poisson counts, with a mean above about 0.1
+  a cell), floating-point rounding decides in `--legacy` whether a step
+  passes the tolerance, and so between the upper bound and the starting
+  value. The device follows the same order in its own arithmetic and can
+  return the other of the two. In a simulation of such genes 59 of 2,400
+  differed, none of 723 with a mean below 0.1 a cell. No gene of the
+  Gasperini subset differed.
+- A fit that the device rejects is fitted on the CPU with the package's own
+  order of estimates and counted in `gpu_fit.cpu_retries`. The size estimate
+  itself sends no fit there: the Gasperini subset and the test set had no
+  retry.
+- The mode does not fall back to the CPU. It stops with an error when the
+  draws or the fits would be made there: without `RAPIDGLM_GPU=crt`, with
+  `RAPIDGLM_GPU_FIT=cpu` or `RAPIDGLM_GPU_ASSIGNMENT=cpu`, with another
+  sampler, with `checkpoint_dir`, with more than seven design columns or a
+  million cells, without an intercept in the first design column, or when a
+  target is assigned in a sixteenth of the cells or more.
+- The device divides the targets into groups that fit its memory, so no tile
+  sizes are needed.
+- The run record has `legacy_gpu: true`, `crt_seed_used`, `crt_draw_used`,
+  `gpu_fit`, `gpu_assignment`, `effects_fitted` and `gpu_trial.crt_draws`.
+  `tests/test_gpu_legacy.py` fails when any draw or fit of this mode returns
+  to the CPU.
+
 **CPU defaults.** The skew-normal check uses `fit_check: "ks"` with shared
 draws by target and no confirmation. This approximates SCEPTRE's staging.
 The acceptance decisions and random streams can differ from SCEPTRE's.

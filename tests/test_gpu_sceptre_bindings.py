@@ -126,6 +126,55 @@ class CudaBindings(unittest.TestCase):
             pd.testing.assert_frame_equal(cpu, gpu, rtol=1e-9, atol=1e-10)
         self.assertEqual(self.run_screen("cpu", budgets=[99]).attrs["device_used"], "cpu")
 
+    def test_legacy_gpu_keeps_draws_and_fits_on_the_device(self):
+        # SCEPTRE 0.99.0's stages with the draws and every model on the device.
+        # attrs are the record: a draw or a fit returned to the CPU fails here.
+        self.options["effect_fits"] = "significant"
+        config = {k: v for k, v in self.cli.config.items() if k not in ("crt_draw", "fit_check")}
+        settings = dict(RAPIDGLM_GPU_FIT="compact", RAPIDGLM_GPU_ASSIGNMENT="binomial")
+        with patch.dict(os.environ, settings):
+            proc, rows, record = self.cli.data.sceptre_run("device", config, legacy_gpu=True,
+                                                           effect_fits="significant")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            frame = self.run_screen("cuda", legacy_gpu=True)
+            auto = self.run_screen("auto", legacy_gpu=True)
+        attrs = frame.attrs
+        self.assertEqual((attrs["device_used"], attrs["crt_draw_used"]), ("cuda", "alias_philox"))
+        self.assertTrue(frame.draws.isin([499, 5498]).all())
+        self.assertEqual(attrs["gpu_draws"], frame.draws.sum())
+        self.assertEqual(attrs["gpu_draws"], record["gpu_trial"]["crt_draws"])
+        self.assertEqual((attrs["gpu_null_attempts"], attrs["gpu_null_retries"]),
+                         (record["gpu_fit"]["attempted"], 0))
+        self.assertEqual((attrs["gpu_assignment_attempts"], attrs["gpu_assignment_retries"]),
+                         (record["gpu_assignment"]["attempted"], 0))
+        self.assertGreater(attrs["gpu_null_attempts"], 0)
+        self.assertGreater(attrs["gpu_assignment_attempts"], 0)
+        self.assertEqual((attrs["gpu_effect_fits"], attrs["cpu_effect_fits"]),
+                         (int(frame.log2fc.notna().sum()), 0))
+        self.assertEqual(attrs["legacy_bounded_nulls"], record["legacy_bounded_nulls"])
+        for key in ("draws", "statistic", "p_value", "adjusted_p", "approximation"):
+            np.testing.assert_array_equal(frame[key], [float(r[key]) for r in rows])
+        pd.testing.assert_frame_equal(auto, frame)
+        # A setting that needs the CPU is an error, not a slower run.
+        for message, device, changes in (
+                ("requires device=cuda", "cpu", {}),
+                ("two modes", "cuda", dict(legacy=True)),
+                ("crt_draw must be alias_philox or hazard_philox", "cuda", dict(crt_draw="hazard")),
+                ("legacy cannot use adaptive", "cuda", dict(gasperini_tier2=True)),
+                ("legacy_gpu cannot use strict checking", "cuda", dict(fit_check="strict"))):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self.run_screen(device, legacy_gpu=True, **changes)
+        for name in ("RAPIDGLM_GPU_FIT", "RAPIDGLM_GPU_ASSIGNMENT"):
+            with self.subTest(setting=name), patch.dict(os.environ, {name: "cpu"}):
+                with self.assertRaisesRegex(ValueError, "legacy_gpu fits the models on the device"):
+                    self.run_screen("cuda", legacy_gpu=True)
+        # The seed is the run's: other draws, the same statistics. The replay ignores it.
+        self.options["seed"] += 1
+        with patch.dict(os.environ, settings):
+            other = self.run_screen("cuda", legacy_gpu=True)
+        np.testing.assert_array_equal(other.statistic, frame.statistic)
+        self.assertFalse(np.array_equal(other.p_value, frame.p_value))
+
     def test_ks_check_shares_the_draws_of_a_target(self):
         # Copy the tested response. Its pairs share the draws of their targets.
         self.inputs[1] = scipy.sparse.hstack((self.inputs[1], self.inputs[1][:, [2]])).tocsc()

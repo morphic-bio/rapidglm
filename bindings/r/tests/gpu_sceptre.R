@@ -31,5 +31,22 @@ if (Sys.getenv("RAPIDGLM_TEST_CUDA") == "1") {
             sum(attr(grid, "tally")$passing) == nrow(pairs),
             identical(grid$draws, adaptive$draws), identical(grid$p_value, adaptive$p_value),
             identical(grid$adjusted_p, adaptive$adjusted_p))
+  # SCEPTRE 0.99.0's stages with the draws and every model on the device.
+  device <- test("cuda", legacy_gpu = TRUE, seed = 7)
+  run <- attr(device, "run")
+  stopifnot(run$device_used == "cuda", run$crt_draw_used == "alias_philox",
+            all(device$draws %in% c(499, 5498)), run$gpu_draws == sum(device$draws),
+            run$gpu_null_attempts > 0, run$gpu_null_retries == 0,
+            run$gpu_assignment_attempts > 0, run$gpu_assignment_retries == 0,
+            run$cpu_effect_fits == 0, !is.null(run$legacy_bounded_nulls),
+            identical(device, test("auto", legacy_gpu = TRUE, seed = 7)))
+  # The seed is the run's: other draws, the same statistics.
+  other <- test("cuda", legacy_gpu = TRUE, seed = 8)
+  stopifnot(identical(device$statistic, other$statistic), !identical(device$p_value, other$p_value))
+  # A setting that needs the CPU is an error, not a slower run.
+  for (case in list(list("cpu"), list("cuda", legacy = TRUE), list("cuda", crt_draw = "hazard"),
+                    list("cuda", fit_check = "strict"), list("cuda", gasperini_tier2 = TRUE)))
+    stopifnot(inherits(try(do.call(test, c(case, list(legacy_gpu = TRUE))), silent = TRUE),
+                       "try-error"))
   cat("CUDA SCEPTRE R checks passed\n")
 }

@@ -1,0 +1,224 @@
+"""SCEPTRE 0.99.0's stages on the device (legacy_gpu).
+
+Run python3 tests/test_gpu_legacy.py build/rapidglm on a CUDA build with both
+trial options.
+
+legacy_gpu never takes the host's draws or fits: the device generates the draws
+from the run's seed and fits the assignment, response and effect models. The
+tests read this from the run record, so a change that sends any of them back to
+the CPU fails here. The replay of the package on the host is legacy, a separate
+mode.
+
+The size of a response model is the package's estimate, not the
+maximum-likelihood value: its starting value, steps, stopping rule, fallbacks
+and bounds, computed on the device.
+"""
+import json
+import math
+import os
+import pathlib
+import random
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import test_cli
+import test_gpu_effects
+
+TARGETS = test_gpu_effects.TARGETS
+GENES = len(test_gpu_effects.MEANS)
+HOST_KEYS = ("legacy_pairs", "legacy_rng", "legacy_scores", "legacy_fit_worker_seconds",
+             "legacy_sampler_worker_seconds", "legacy_score_worker_seconds")
+SPARSE, FLAT = 0, 1
+
+
+def hard_counts(x):
+    """Counts of two genes whose size SCEPTRE 0.99.0 does not take from the
+    likelihood. Sparse: counts that follow the second design column, and a
+    count of 40 in the cell where the fitted mean is smallest. The package's
+    starting value is then near zero, its first step is below its tolerance
+    and it returns its lower bound, 0.01; the maximum-likelihood size is about
+    0.3. Flat: 0/1 counts, which vary less than Poisson counts. Neither of the
+    package's two estimates converges and it returns its starting value, about
+    0.014; the likelihood has no maximum below the default workflow's bound."""
+    rng = random.Random(41)
+    sparse = []
+    for row in x:
+        mean = rng.gammavariate(.3, .5 * math.exp(1.5 * row[1] - 1.125) / .3)
+        if mean > 30:
+            sparse.append(max(0, round(rng.gauss(mean, math.sqrt(mean)))))
+            continue
+        limit, k, q = math.exp(-mean), 0, rng.random()
+        while q > limit:
+            q *= rng.random()
+            k += 1
+        sparse.append(k)
+    sparse[min(range(len(x)), key=lambda i: x[i][1])] = 40
+    rng = random.Random(42)
+    flat = [int(rng.random() < .016 * math.exp(.1 * row[1])) for row in x]
+    return {SPARSE: sparse, FLAT: flat}
+
+
+class LegacyGpu(unittest.TestCase):
+    def setUp(self):
+        inputs = test_gpu_effects.GpuEffects()
+        inputs.setUp()
+        self.addCleanup(inputs.doCleanups)
+        self.effects = inputs
+        self.data = inputs.data
+        # The mode sets the sampler, the budgets, the tail rule and the shared draws.
+        self.config = inputs.screen()
+        for key in ("approximation", "budgets", "reuse_draws", "crt_draw"):
+            self.config.pop(key)
+
+    def run_device(self, name, **changes):
+        rows, record, log = self.effects.run_screen(name, self.config, legacy_gpu=True, **changes)
+        self.assertTrue(all(r["status"] == "ok" for r in rows))
+        self.assertEqual(len(rows), GENES * TARGETS)
+        return rows, record, log
+
+    def refused(self, name, message, env=(), gpu=True, **changes):
+        values = dict(env)
+        if gpu:
+            values["RAPIDGLM_GPU"] = "crt"
+        with patch.dict(os.environ, values):
+            proc, _, _ = self.data.sceptre_run(name, self.config, **changes)
+        self.assertNotEqual(proc.returncode, 0, (env, changes))
+        self.assertIn(message, proc.stderr)
+
+    def test_draws_and_fits_stay_on_the_device(self):
+        rows, record, log = self.run_device("device")
+        # The package's stages: a 499-draw screen at 0.02, then 4,999 fresh draws.
+        self.assertIs(record["legacy_gpu"], True)
+        self.assertNotIn("legacy", record)
+        self.assertEqual(record["fit_check"], "legacy")
+        self.assertEqual(record["approximation"], "skew_normal")
+        self.assertEqual(record["budgets"], [499, 5498])
+        self.assertEqual(record["screen"], 0.02)
+        self.assertEqual(record["confirm_draws"], 0)
+        self.assertIs(record["reuse_draws"], True)
+        self.assertEqual({int(r["draws"]) for r in rows}, {499, 5498})
+        self.assertTrue(any(r["approximation"] == "1" for r in rows))
+        # Draws: generated and scored on the device, from the run's seed.
+        trial = record["gpu_trial"]
+        self.assertEqual(record["crt_draw_used"], "alias_philox")
+        self.assertEqual(record["crt_seed_used"], self.config["seed"])
+        self.assertEqual(trial["hazard_rng"], "philox4x32-10")
+        self.assertEqual(trial["crt_mode"], "fused")
+        self.assertGreater(trial["batches"], 0)
+        self.assertEqual(trial["crt_draws"], sum(int(r["draws"]) for r in rows))
+        for key in HOST_KEYS:
+            self.assertNotIn(key, trial)
+        # Response models: every one fitted on the device, none returned to the CPU.
+        self.assertEqual(record["null_fit_method"], "sceptre_099_poisson_nb_ml_mm_pilot")
+        self.assertEqual(record["null_fits"], GENES)
+        self.assertIn("gpu_fit", record, "the response models were fitted on the CPU")
+        self.assertEqual(record["gpu_fit"]["mode"], "compact")
+        self.assertEqual(record["gpu_fit"]["attempted"], GENES)
+        self.assertEqual(record["gpu_fit"]["cpu_retries"], 0)
+        # Assignment models: one for every target, on the device.
+        self.assertIn("gpu_assignment", record, "the assignment models were fitted on the CPU")
+        self.assertEqual(record["gpu_assignment"]["model"], "binomial")
+        self.assertEqual(record["gpu_assignment"]["attempted"], TARGETS)
+        self.assertEqual(record["gpu_assignment"]["cpu_retries"], 0)
+        # Effect models of the discoveries: on the device.
+        self.effects.on_gpu(rows, record, log)
+
+    def test_settings_that_need_the_host_are_refused(self):
+        # Fits on the CPU, draws on the CPU, or no device at all: an error, not a slower run.
+        self.refused("fit", "legacy_gpu fits the models on the device",
+                     env={"RAPIDGLM_GPU_FIT": "cpu"}, legacy_gpu=True)
+        self.refused("assignment", "legacy_gpu fits the models on the device",
+                     env={"RAPIDGLM_GPU_ASSIGNMENT": "cpu"}, legacy_gpu=True)
+        self.refused("host", "legacy_gpu requires RAPIDGLM_GPU=crt", gpu=False, legacy_gpu=True)
+        for sampler in ("hazard", "thinned", "direct"):
+            self.refused("sampler", "crt_draw must be alias_philox or hazard_philox",
+                         legacy_gpu=True, crt_draw=sampler)
+        self.refused("tiles", "legacy_gpu cannot use checkpoint_dir", legacy_gpu=True,
+                     checkpoint_dir=str(self.data.root / "tiles"))
+        self.refused("both", "legacy and legacy_gpu are two modes", legacy_gpu=True, legacy=True)
+        self.refused("adaptive", "legacy cannot use adaptive", legacy_gpu=True,
+                     approximation="no_approximation", gasperini_tier2=True)
+        self.refused("strict", "legacy replaces the KS check", legacy_gpu=True,
+                     fit_check="strict")
+
+    def test_flag_and_the_seed_of_the_run(self):
+        rows, record, _ = self.run_device("first")
+        again, _, _ = self.run_device("again", threads=2)
+        self.assertEqual(rows, again)
+        # --legacy-gpu on the command line is the same mode.
+        path = self.data.root / "flag.json"
+        path.write_text(json.dumps(dict(self.config, output=str(self.data.root / "flag"))))
+        with patch.dict(os.environ, RAPIDGLM_GPU="crt"):
+            proc = subprocess.run([test_cli.BINARY, "sceptre", "--legacy-gpu", path],
+                                  capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual((self.data.root / "flag.tsv").read_bytes(),
+                         (self.data.root / "first.tsv").read_bytes())
+        # Another seed gives other draws: the same statistics, other p-values.
+        # The replay ignores the seed, so this also tells the two modes apart.
+        other, changed, _ = self.run_device("other", seed=self.config["seed"] + 1)
+        self.assertEqual(changed["crt_seed_used"], self.config["seed"] + 1)
+        self.assertEqual([r["statistic"] for r in rows], [r["statistic"] for r in other])
+        self.assertNotEqual([r["p_value"] for r in rows], [r["p_value"] for r in other])
+
+    def same_statistics(self, rows, replay):
+        self.assertEqual(len(rows), len(replay))
+        for a, b in zip(rows, replay):
+            self.assertEqual((a["response"], a["target"]), (b["response"], b["target"]))
+            self.assertTrue(math.isclose(float(a["statistic"]), float(b["statistic"]),
+                                         rel_tol=1e-5, abs_tol=1e-8),
+                            (a["response"], a["target"], a["statistic"], b["statistic"]))
+
+    def test_statistics_agree_with_the_replay(self):
+        # The same models, fitted by the device here and as R fits them in the
+        # replay: the statistics agree. The draws differ, so the p-values do too.
+        rows, record, _ = self.run_device("device")
+        self.assertEqual(record["legacy_bounded_nulls"], 0)
+        replay, old, _ = self.effects.run_screen("replay", self.config, gpu=False, legacy=True,
+                                                 effect_fits="none")
+        self.assertEqual(old["crt_draw_used"], "legacy_mt19937")
+        self.same_statistics(rows, replay)
+
+    def test_size_is_the_estimate_of_the_package(self):
+        # Two genes for which the package's size is not the maximum-likelihood
+        # value (hard_counts). The device returns the package's value for both
+        # and sends neither to the CPU.
+        design = [[float(v) for v in line.split("\t")]
+                  for line in pathlib.Path(self.config["design"]).read_text().splitlines()]
+        counts = hard_counts(design)
+        lines = pathlib.Path(self.config["responses"]).read_text().splitlines()
+        kept = [line for line in lines[2:] if int(line.split()[0]) - 1 not in counts]
+        kept += [f"{g + 1} {i + 1} {y}" for g, values in counts.items()
+                 for i, y in enumerate(values) if y]
+        config = dict(self.config, effect_fits="none", min_nonzero=1,
+                      responses=self.data.file("hard.mtx", "\n".join(
+                          [lines[0], f"{GENES} {len(design)} {len(kept)}"] + kept) + "\n"))
+        rows, record, _ = self.effects.run_screen("sizes", config, legacy_gpu=True)
+        self.assertTrue(all(r["status"] == "ok" for r in rows))
+        replay, _, _ = self.effects.run_screen("sizes_replay", config, gpu=False, legacy=True)
+        with self.subTest("every response model is fitted on the device"):
+            self.assertEqual(record["null_fit_method"], "sceptre_099_poisson_nb_ml_mm_pilot")
+            self.assertEqual(record["gpu_fit"]["attempted"], GENES)
+            self.assertEqual(record["gpu_fit"]["cpu_retries"], 0)
+        with self.subTest("the sizes are the package's"):
+            self.assertEqual(record["legacy_bounded_nulls"], 1)  # the sparse gene, at 0.01
+            self.same_statistics(rows, replay)
+        # The default workflow keeps the maximum-likelihood size: other
+        # statistics for these two genes, the same for the rest.
+        default = dict(config, approximation="no_approximation", budgets=[499, 4999],
+                       reuse_draws=False, crt_draw="alias_philox")
+        ml, _, _ = self.effects.run_screen("sizes_ml", default)
+        for gene in range(GENES):
+            ours = [float(r["statistic"]) for r in rows if int(r["response"]) == gene]
+            theirs = [float(r["statistic"]) for r in ml if int(r["response"]) == gene]
+            self.assertEqual(len(ours), TARGETS)
+            far = sum(abs(a - b) > .2 * abs(b) for a, b in zip(ours, theirs))
+            if gene in counts:
+                self.assertGreater(far, TARGETS // 2, gene)
+            else:
+                self.assertEqual(far, 0, gene)
+
+
+if __name__ == "__main__":
+    unittest.main()

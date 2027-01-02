@@ -181,6 +181,15 @@ and the environment of the previous section.
   `RAPIDGLM_GPU_ASSIGNMENT=cpu`, these pairs agreed with the CPU to a relative
   1e-12.
 
+### SCEPTRE 0.99.0's own stages
+
+`rapidglm sceptre config.json --legacy-gpu` keeps the draws and the fits of
+this section and replaces the budgets and the KS check by the package's
+procedure: a 499-draw screen at 0.02, then 4,999 fresh draws for the package's
+skew-normal rule and empirical fallback. `--legacy` is the replay of the
+package's random numbers and R's fits on the CPU. See
+[the two modes](CLI.md#the-same-procedure-on-the-gpu---legacy-gpu).
+
 ## Memory
 
 The regular CLI groups targets when sampling tables exceed the cache budget.

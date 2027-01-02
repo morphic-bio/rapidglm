@@ -84,6 +84,20 @@ unset. Its early stopping thresholds are specific to that panel. The
 separate [whole-screen experiment](../benchmarks/gpu_newton/adaptive_projection/README.md)
 is outside this API.
 
+SCEPTRE 0.99.0's procedure has two modes. `legacy=True` (`legacy=TRUE` in R,
+`RAPIDGLM_FIT_CHECK_LEGACY` in C) replays the package's random numbers and
+fits on the CPU, and CUDA scores the draws. `legacy_gpu=True`
+(`legacy_gpu=TRUE`, `RAPIDGLM_FIT_CHECK_LEGACY_GPU`) runs the same stages,
+tail rule and size estimate with the draws generated and every model fitted
+on the GPU, from the seed of the call. It requires `device="cuda"` and
+`alias_philox` (its default) or `hazard_philox`. It has no CPU fallback: a
+setting that would send a draw or a fit to the CPU, such as
+`RAPIDGLM_GPU_FIT=cpu`, is an error. The scalars `gpu_null_retries`,
+`gpu_assignment_retries` and `cpu_effect_fits` are zero in this mode, and
+`legacy_bounded_nulls` counts the response models whose size is at a bound
+of the package's estimate. See
+[the two modes](CLI.md#the-same-procedure-on-the-gpu---legacy-gpu).
+
 ## Execution and limits
 
 - Use high MOI, CRT, complement controls and batched scoring, with at most

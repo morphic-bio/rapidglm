@@ -259,7 +259,13 @@ enum {
     /* SCEPTRE only. KS with shared target draws unless confirming small p-values. */
     RAPIDGLM_FIT_CHECK_AUTO = 2,
     /* High-MOI SCEPTRE only. Package CRT stream, independent fit and tail checks. */
-    RAPIDGLM_FIT_CHECK_LEGACY = 3
+    RAPIDGLM_FIT_CHECK_LEGACY = 3,
+    /* High-MOI SCEPTRE on CUDA only (1.9.8). The stages, tail rule and size
+     * estimate of RAPIDGLM_FIT_CHECK_LEGACY, with the draws generated and every
+     * model fitted on the device from options->seed. Requires crt_draw
+     * RAPIDGLM_CRT_ALIAS_PHILOX or RAPIDGLM_CRT_HAZARD_PHILOX and a run on
+     * CUDA. There is no CPU fallback, also with RAPIDGLM_DEVICE_AUTO. */
+    RAPIDGLM_FIT_CHECK_LEGACY_GPU = 4
 };
 #define RAPIDGLM_CONFIRM_AUTO ((size_t)-1)
 /* With identity keys, shared draws depend on the seed and target (guide for
@@ -336,7 +342,9 @@ void rapidglm_sceptre_options_init(rapidglm_sceptre_options *options, int high_m
  * refined from the response's reference), null_cold_refits (pairs fitted cold
  * because refining did not converge),
  * gpu_effect_fits and cpu_effect_fits (effects of discoveries fitted on each
- * device after the adjustment) and,
+ * device after the adjustment), legacy_bounded_nulls (with
+ * RAPIDGLM_FIT_CHECK_LEGACY_GPU, response models whose size is at a bound of
+ * the package's estimate) and,
  * for <kind> in discovery, negative and positive, pairs_listed_<kind>,
  * pairs_passing_qc_<kind> and family_size_<kind> (the size of the adjustment
  * family). */

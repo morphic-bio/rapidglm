@@ -84,8 +84,10 @@ void release_fits() noexcept;
 bool assignments_allowed(const Matrix &x, const FitOptions &o);
 std::vector<Vector> fit_assignments(const Matrix &x, const Vector &xy);
 bool fit_allowed(const Matrix &x, const FitOptions &o);
+// legacy_size: the conditional fit with SCEPTRE 0.99.0's estimate of the size
+// (legacy::size_parameter) in place of the maximum-likelihood value.
 std::vector<FitResult> fit_nulls(const Matrix &x, const FitOptions &o, const Vector &packed,
-                                 const Vector &offsets, bool conditional);
+                                 const Vector &offsets, bool conditional, bool legacy_size = false);
 void rejected_fit();
 // Each worker keeps the design of one call on the device. A call takes a new
 // number, because a later call can hold another design at the same address.

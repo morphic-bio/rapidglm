@@ -337,6 +337,15 @@ class CAPI(unittest.TestCase):
                     self.assertIn(record["crt_draw_used"], ("hazard", "thinned", "direct"))
                 self.assertEqual(frame.attrs["crt_draw_used"], record["crt_draw_used"])
 
+    def test_sceptre_legacy_gpu_is_not_run_on_the_cpu(self):
+        # legacy_gpu draws and fits on the GPU. On the CPU it is an error, not the replay.
+        x, responses, assignments, guides, pairs, _ = self.screen()
+        args = (x, responses, assignments, guides, pairs)
+        with self.assertRaisesRegex(ValueError, "two modes"):
+            rapidglm.sceptre(*args, moi="high", legacy=True, legacy_gpu=True)
+        with self.assertRaisesRegex(ValueError, "legacy_gpu"):
+            rapidglm.sceptre(*args, moi="high", legacy_gpu=True)
+
     def test_sceptre_null_start_matches_cli(self):
         # Low MOI: NT-control pair nulls, refined from the response's reference or cold.
         x, responses, assignments, guides, pairs, files = self.screen()

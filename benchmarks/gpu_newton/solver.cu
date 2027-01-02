@@ -406,6 +406,117 @@ __global__ void conditional_step(State *states, const int *ids, const double *st
         next[atomicAdd(remaining, 1)] = f;
 }
 
+// SCEPTRE 0.99.0's size of the conditional negative binomial, in the order of
+// legacy::size_parameter: Newton steps in the size itself from
+// n / sum((y / mu - 1)^2), first on the likelihood, then on the moment
+// equation, each for at most legacy_size_steps steps and stopped by a step of
+// at most legacy_size_tolerance; the value is then bounded. With neither
+// estimate the bounded start is returned. The sums over cells stay here.
+__global__ void legacy_size_start(State *states, const double *mu, const double *counts, int n,
+                                  int *ids, int *remaining) {
+    const int f = blockIdx.x;
+    double v[1]{};
+    for (int i = threadIdx.x; i < n; i += block) {
+        const double e = counts[f * n + i] / mu[f * n + i] - 1;
+        v[0] += e * e;
+    }
+    __shared__ double error;
+    collapse(v, &error, 0, 1);
+    __syncthreads();
+    if (threadIdx.x)
+        return;
+    State &s = states[f];
+    // The pilot's own moment start is not used, so its range does not apply.
+    if (s.fit.status == 3)
+        s.fit.status = 0;
+    if (s.fit.status)
+        return;
+    const double start = n / error;
+    s.base_theta = start;
+    s.age = 0;
+    s.held = s.pending = false;
+    if (!isfinite(start)) {
+        s.fit.theta = legacy_size_max;
+        return;
+    }
+    s.fit.theta = start;
+    s.pending = true;
+    ids[atomicAdd(remaining, 1)] = f;
+}
+
+// The two sums of the moment equation at the current size.
+__global__ void legacy_moment_rows(const State *states, const int *ids, const double *mu,
+                                   const double *counts, int n, double *partial) {
+    const int b = blockIdx.y, f = ids[b];
+    const double t = states[f].fit.theta;
+    double v[3]{};
+    for (int i = blockIdx.x * block + threadIdx.x; i < n; i += block * gridDim.x) {
+        const double m = mu[f * n + i], e = counts[f * n + i] - m, s = t + m;
+        v[1] += e * e / (m + m * m / t);
+        v[2] += e * e / (s * s);
+    }
+    collapse(v, partial + (b * gridDim.x + blockIdx.x) * 3, 0, 3);
+}
+
+// One step of one estimate. conditional_rows gives t times the score and
+// t squared times its derivative, so the step in the size is score / info.
+template <bool moments>
+__global__ void legacy_size_step(State *states, const int *ids, const double *stats, int ld,
+                                 int count, double df, int *next, int *remaining) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    const int f = ids[i];
+    State &s = states[f];
+    const double *v = stats + i * ld;
+    double t = s.fit.theta;
+    const double score = moments ? df - v[1] : v[1] / t;
+    const double info = moments ? v[2] : -v[2] / (t * t);
+    ++s.fit.evaluations;
+    bool failed = !isfinite(info) || info == 0;
+    if (!failed) {
+        const double change = score / info;
+        t += change;
+        ++s.fit.steps;
+        if (fabs(change) <= legacy_size_tolerance) {
+            if (t >= 0 && isfinite(t)) {
+                s.fit.theta = fmin(legacy_size_max, fmax(legacy_size_min, t));
+                s.held = s.pending = false;
+                return;
+            }
+            failed = true;
+        } else {
+            t = fabs(t);
+            failed = ++s.age >= legacy_size_steps || !(t > 0) || !isfinite(t);
+        }
+    }
+    if (failed) {
+        // The likelihood estimate failed: the moment estimate starts again from
+        // the first value. After that only the bounded first value is left.
+        s.age = 0;
+        s.pending = false;
+        s.held = !moments;
+        s.fit.theta =
+            moments ? fmin(legacy_size_max, fmax(legacy_size_min, s.base_theta)) : s.base_theta;
+        return;
+    }
+    s.fit.theta = t;
+    next[atomicAdd(remaining, 1)] = f;
+}
+__global__ void legacy_size_held(const State *states, int count, int *ids, int *remaining) {
+    const int f = blockIdx.x * blockDim.x + threadIdx.x;
+    if (f < count && !states[f].fit.status && states[f].held)
+        ids[atomicAdd(remaining, 1)] = f;
+}
+// The likelihood at the returned size, with the fits in their own order.
+__global__ void legacy_size_finish(State *states, const double *stats, int ld, int count) {
+    const int f = blockIdx.x * blockDim.x + threadIdx.x;
+    if (f >= count || states[f].fit.status)
+        return;
+    states[f].fit.loglik = stats[f * ld] - states[f].log_factorial;
+    states[f].held = false;
+}
+
 // One block per fit. Factor the scaled information in shared memory, solve
 // the score and mixed derivative together, and use the Schur complement
 // for a joint update in beta and log theta. In the final pass solve for
@@ -831,7 +942,8 @@ struct Solver::Impl {
               Task task = Task::direct, bool specialized = false) {
         Times times;
         const bool permuted = task == Task::permutation;
-        const bool conditional = task == Task::conditional;
+        const bool legacy = task == Task::legacy;
+        const bool conditional = task == Task::conditional || legacy;
         if (permuted && !shuffled)
             shuffled = std::make_unique<Buffer<double>>(n * fits);
         const bool small = p == 6 && policy != products;
@@ -945,9 +1057,64 @@ struct Solver::Impl {
                     std::swap(ids, next);
                 }
             };
+            // The package's size after the Poisson pilot, with the means fixed.
+            auto legacy_size = [&] {
+                const bool histogram = small && policy == tuned;
+                const int ld = width(p), cells = (fits + block - 1) / block;
+                int *ids = first.ptr, *next = second.ptr;
+                int active = 0;
+                const auto count = [&] {
+                    check(cudaGetLastError());
+                    check(cudaMemcpy(&active, remaining.ptr, sizeof(int), cudaMemcpyDeviceToHost));
+                };
+                const auto likelihood_sums = [&](int live) {
+                    conditional_rows<<<dim3(segments, live), block>>>(
+                        state.ptr, ids, scores.ptr, y.ptr, n, histogram, partial.ptr);
+                    merge<3><<<live, 32>>>(partial.ptr, segments, stats.ptr, ld);
+                    if (histogram)
+                        add_histogram<<<live, block>>>(state.ptr, ids, stats.ptr, ld);
+                };
+                freeze_means<<<dim3(segments, fits), block>>>(state.ptr, xt.ptr, offsets.ptr, n, p,
+                                                              scores.ptr);
+                check(cudaMemset(remaining.ptr, 0, sizeof(int)));
+                legacy_size_start<<<fits, block>>>(state.ptr, scores.ptr, y.ptr, n, ids,
+                                                   remaining.ptr);
+                count();
+                for (bool moments : {false, true}) {
+                    if (moments) {
+                        check(cudaMemset(remaining.ptr, 0, sizeof(int)));
+                        legacy_size_held<<<cells, block>>>(state.ptr, fits, ids, remaining.ptr);
+                        count();
+                    }
+                    while (active) {
+                        ++times.rounds;
+                        const int blocks = (active + block - 1) / block;
+                        check(cudaMemset(remaining.ptr, 0, sizeof(int)));
+                        if (moments) {
+                            legacy_moment_rows<<<dim3(segments, active), block>>>(
+                                state.ptr, ids, scores.ptr, y.ptr, n, partial.ptr);
+                            merge<3><<<active, 32>>>(partial.ptr, segments, stats.ptr, ld);
+                            legacy_size_step<true><<<blocks, block>>>(
+                                state.ptr, ids, stats.ptr, ld, active, n - p, next, remaining.ptr);
+                        } else {
+                            likelihood_sums(active);
+                            legacy_size_step<false><<<blocks, block>>>(
+                                state.ptr, ids, stats.ptr, ld, active, n - p, next, remaining.ptr);
+                        }
+                        count();
+                        std::swap(ids, next);
+                    }
+                }
+                index_all<<<cells, block>>>(ids, fits);
+                likelihood_sums(fits);
+                legacy_size_finish<<<cells, block>>>(state.ptr, stats.ptr, ld, fits);
+            };
             if (model == joint)
                 pass(poisson, true, false);
-            pass(model, false, false);
+            if (legacy)
+                legacy_size();
+            else
+                pass(model, false, false);
             if (task == Task::direct)
                 pass(model, false, true);
             export_fits<<<(fits + block - 1) / block, block>>>(state.ptr, results.ptr, fits);

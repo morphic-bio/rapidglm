@@ -9,6 +9,7 @@
 #include <mutex>
 #include <ostream>
 #include <rapidglm/gpu_trial.hpp>
+#include <rapidglm/legacy_sceptre.hpp>
 #include <rapidglm/sparse.hpp>
 
 namespace rapidglm::gpu_trial {
@@ -232,13 +233,17 @@ void rejected_fit() {
     ++rejected;
 }
 
+static_assert(gpu_newton::legacy_size_min == legacy::size_min &&
+                  gpu_newton::legacy_size_max == legacy::size_max,
+              "the device and the replay bound the size alike");
 // Return compact fits. All other entries keep their failure status and are
 // fitted by the original CPU code. Responses are contiguous in each column.
 std::vector<FitResult> fit_nulls(const Matrix &x, const FitOptions &o, const Vector &packed,
-                                 const Vector &offsets, bool conditional) {
+                                 const Vector &offsets, bool conditional, bool legacy_size) {
     const auto n = x.rows, p = x.cols, k = packed.size() / n;
     require(k && packed.size() == n * k && offsets.size() == (conditional ? n : n * k),
             "invalid CUDA null batch");
+    require(conditional || !legacy_size, "the legacy size is of the conditional fit");
     const auto inverse = o.design->check.inverse();
     std::vector<gpu_newton::Result> out(k);
     for (auto &fit : out)
@@ -248,8 +253,9 @@ std::vector<FitResult> fit_nulls(const Matrix &x, const FitOptions &o, const Vec
         // rescore earlier fits or submit screens on their nonblocking streams.
         auto &w = workspace;
         std::lock_guard<std::mutex> lock(w.mutex);
-        const auto task =
-            conditional ? gpu_newton::Task::conditional : gpu_newton::Task::permutation;
+        const auto task = legacy_size   ? gpu_newton::Task::legacy
+                          : conditional ? gpu_newton::Task::conditional
+                                        : gpu_newton::Task::permutation;
         std::size_t width = k;
         for (std::size_t base = 0; base < k && width;) {
             const auto count = std::min(width, k - base);

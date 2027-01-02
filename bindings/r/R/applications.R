@@ -252,6 +252,13 @@ edger_ql <- function(counts, design, col_data = NULL, coefficient = NULL, contra
 #'   pairs of a target share their draws on either device.
 #' @param legacy Use the SCEPTRE 0.99.0 high-MOI CRT stream (seed 4),
 #'   a 499-draw screen and 4,999 fresh draws for the fit or empirical fallback.
+#' @param legacy_gpu Run the stages, tail rule and size estimate of `legacy` with the
+#'   draws generated and every model fitted on the GPU, from `seed`. Needs
+#'   `device = "cuda"` and `crt_draw` "alias_philox" (its default) or "hazard_philox",
+#'   and stops with an error where a draw or a fit would be made on the CPU. `legacy`
+#'   replays the package's random numbers on the CPU; the two exclude each other.
+#'   `attr(, "run")$legacy_bounded_nulls` counts the response models whose size is at a
+#'   bound of the package's estimate.
 #' @param gasperini_tier2 Use the CLI's adaptive empirical GPU schedule with alias_philox.
 sceptre <- function(responses, assignments, design, guides, pairs, cell_data = NULL,
                     moi = c("low", "high"), control_group = NULL, resampling_mechanism = NULL,
@@ -270,7 +277,7 @@ sceptre <- function(responses, assignments, design, guides, pairs, cell_data = N
                     adjustment_family = c("tested", "listed"), family_size = NULL,
                     null_start = c("refine", "cold"), batch_scoring = TRUE,
                     .grid = NULL, division = NULL, device = c("cpu", "cuda", "auto"),
-                    gasperini_tier2 = FALSE, legacy = FALSE) {
+                    gasperini_tier2 = FALSE, legacy = FALSE, legacy_gpu = FALSE) {
   .division_previous <- .division_set(division)
   on.exit(.division_restore(.division_previous), add = TRUE)
   y <- as_observations(responses)
@@ -284,7 +291,7 @@ sceptre <- function(responses, assignments, design, guides, pairs, cell_data = N
   if (is.character(response)) response <- match(response, colnames(y))
   if (anyNA(response)) stop("unknown response in pairs", call. = FALSE)
   moi <- match.arg(moi)
-  if (missing(crt_draw) && gasperini_tier2) crt_draw <- "alias_philox"
+  if (missing(crt_draw) && (gasperini_tier2 || legacy_gpu)) crt_draw <- "alias_philox"
   approximate <- if (missing(approximation)) -1 else
     choice(match.arg(approximation), c(skew_normal = 1, no_approximation = 0), "approximation")
   o <- list(high_moi = as.numeric(moi == "high"),
@@ -307,9 +314,13 @@ sceptre <- function(responses, assignments, design, guides, pairs, cell_data = N
             min_nonzero = min_nonzero, alpha = alpha, lower_quantile = qc_lower,
             upper_quantile = qc_upper, max_mito = max_mito, seed = seed, threads = threads,
             batch_scoring = as.numeric(batch_scoring))
-  if (legacy) {
-    if (!is.null(fit_check) && !identical(fit_check, "ks")) stop("legacy cannot use strict checking")
-    o$fit_check <- 3L
+  if (legacy && legacy_gpu)
+    stop("legacy and legacy_gpu are two modes: legacy replays the package's draws and fits on ",
+         "the CPU, legacy_gpu draws and fits on the GPU", call. = FALSE)
+  if (legacy || legacy_gpu) {
+    if (!is.null(fit_check) && !identical(fit_check, "ks"))
+      stop(if (legacy_gpu) "legacy_gpu" else "legacy", " cannot use strict checking")
+    o$fit_check <- if (legacy_gpu) 4L else 3L
   } else if (!is.null(fit_check))
     o$fit_check <- choice(match.arg(fit_check, c("ks", "strict")), c(strict = 0, ks = 1), "fit_check")
   if (!is.null(confirm_draws)) o$confirm_draws <- confirm_draws

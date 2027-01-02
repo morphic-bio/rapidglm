@@ -12,9 +12,14 @@ constexpr int max_p = 43;
 constexpr int resident_rows = 640;
 enum Model { poisson, fixed, joint };
 enum Policy { products, split, fused, longer125, longer150, tuned, mixed, resident };
-// The two application paths return compact null fits. The scoring code
+// The application paths return compact null fits. The scoring code
 // constructs its own weighted factor. Only the direct benchmark needs SEs.
-enum class Task { direct, permutation, conditional };
+// legacy is conditional with SCEPTRE 0.99.0's estimate of the size in place
+// of the maximum-likelihood value: its start, steps, tolerance and bounds.
+enum class Task { direct, permutation, conditional, legacy };
+// The bounds, the absolute tolerance of a step and the steps of one estimate.
+constexpr double legacy_size_min = .01, legacy_size_max = 1000., legacy_size_tolerance = 0x1p-13;
+constexpr int legacy_size_steps = 48;
 struct Result {
     double beta[max_p], se[max_p], theta, loglik;
     int status, steps, retries, evaluations;
@@ -38,7 +43,7 @@ class Solver {
     Solver(int n, int p, int count);
     ~Solver();
     // For permutations, offsets and counts are both response-major.
-    // Conditional NB has one common offset vector.
+    // Conditional NB, legacy included, has one common offset vector.
     void nulls(Task task, bool specialized, const double *x, const double *offset,
                const double *responses, const double *inverse_xtx, Result *out);
     Times run(Model model, Policy policy, const double *x, const double *offset,

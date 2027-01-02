@@ -153,6 +153,12 @@ for (case in cases) {
   stopifnot(used %in% expected, grepl('"crt_draw": "hazard"', record, fixed = TRUE),
             grepl(sprintf('"crt_draw_used": "%s"', used), record, fixed = TRUE))
 }
+# legacy_gpu draws and fits on the GPU. On the CPU it is an error, not the replay.
+for (case in list(list(legacy = TRUE), list()))
+  stopifnot(inherits(try(do.call(sceptre, c(list(responses, calls, ~ log_depth, guides, pairs,
+                                                  cell_data = covariates, moi = "high",
+                                                  legacy_gpu = TRUE), case)), silent = TRUE),
+                     "try-error"))
 # Low MOI: NT-control pair nulls refined from the response's reference (default) or cold.
 starts <- list()
 for (start in c("refine", "cold")) {

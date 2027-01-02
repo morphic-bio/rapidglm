@@ -216,7 +216,9 @@ SceptreOptions sceptre_options(const rapidglm_sceptre_options &c, std::size_t ce
                                                                        : Integration::union_guides;
     o.resampling.side = side(c.side);
     o.resampling.approximate = c.approximate != 0;
-    if (c.fit_check != RAPIDGLM_FIT_CHECK_AUTO && c.fit_check != RAPIDGLM_FIT_CHECK_LEGACY)
+    const bool legacy_gpu = c.fit_check == RAPIDGLM_FIT_CHECK_LEGACY_GPU;
+    if (c.fit_check != RAPIDGLM_FIT_CHECK_AUTO && c.fit_check != RAPIDGLM_FIT_CHECK_LEGACY &&
+        !legacy_gpu)
         o.resampling.fit_check = fit_check(c.fit_check);
     o.resampling.confirm = c.confirm_draws;
     budgets(o.resampling, c.budgets, c.n_budgets);
@@ -232,6 +234,13 @@ SceptreOptions sceptre_options(const rapidglm_sceptre_options &c, std::size_t ce
     o.max_mito = c.max_mito;
     o.threads = c.threads;
     o.bonferroni_adjustment = c.bonferroni != 0;
+#ifndef RAPIDGLM_CUDA_C_API
+    require(!legacy_gpu, "legacy_gpu requires a RAPIDGLM_CUDA_C_API build; legacy is the mode "
+                         "that runs on the CPU");
+#endif
+    require(!legacy_gpu || c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX ||
+                c.crt_draw == RAPIDGLM_CRT_HAZARD_PHILOX,
+            "legacy_gpu draws on the device: crt_draw must be alias_philox or hazard_philox");
     if (c.fit_check == RAPIDGLM_FIT_CHECK_LEGACY) {
         require(c.crt_draw >= 0 && c.crt_draw <= RAPIDGLM_CRT_LEGACY_MT19937, "invalid crt_draw");
     } else if (c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX ||
@@ -258,6 +267,8 @@ SceptreOptions sceptre_options(const rapidglm_sceptre_options &c, std::size_t ce
     o.batch_scoring = c.batch_scoring != 0;
     if (c.fit_check == RAPIDGLM_FIT_CHECK_LEGACY)
         o.use_legacy();
+    else if (legacy_gpu)
+        o.use_legacy_gpu();
     return o;
 }
 #ifdef RAPIDGLM_CUDA_C_API
@@ -296,7 +307,8 @@ struct ApplicationExecution {
 struct SceptreExecution : ApplicationExecution {
     void configure(SceptreOptions &o, const rapidglm_sceptre_options &c, int device, bool tier2,
                    const Matrix &x) {
-        require(!tier2 || c.fit_check != RAPIDGLM_FIT_CHECK_LEGACY,
+        const bool legacy_gpu = c.fit_check == RAPIDGLM_FIT_CHECK_LEGACY_GPU;
+        require(!tier2 || (c.fit_check != RAPIDGLM_FIT_CHECK_LEGACY && !legacy_gpu),
                 "legacy cannot use adaptive CUDA options");
         const bool eligible =
             o.high_moi && o.crt && !o.nt_controls && o.batch_scoring && x.cols <= 7 &&
@@ -307,6 +319,11 @@ struct SceptreExecution : ApplicationExecution {
                "CUDA requires high-MOI batched CRT, complement controls, hazard "
                "or Philox sampling, <=7 design columns and <=1000000 cells");
         require(cuda || !tier2, "gasperini_tier2 requires eligible device=cuda or device=auto");
+        // The device mode never falls back to the host, also with device=auto.
+        require(cuda || !legacy_gpu,
+                "legacy_gpu draws and fits on the device: it requires device=cuda (or device=auto "
+                "with an eligible configuration and a GPU); legacy is the mode that runs on the "
+                "CPU");
         auto &r = o.resampling;
         if (c.approximate == RAPIDGLM_APPROXIMATE_AUTO)
             r.approximate = !cuda || c.fit_check != RAPIDGLM_FIT_CHECK_AUTO ||
@@ -332,6 +349,9 @@ struct SceptreExecution : ApplicationExecution {
         crt_mode = c.crt_draw == RAPIDGLM_CRT_ALIAS_PHILOX ? CrtMode::fused : CrtMode::packed;
         philox_hazard = c.crt_draw != RAPIDGLM_CRT_HAZARD;
         configure_fits(true);
+        require(!legacy_gpu || (fit_mode != FitMode::cpu && binomial_assignments),
+                "legacy_gpu fits the models on the device: unset RAPIDGLM_GPU_FIT=cpu and "
+                "RAPIDGLM_GPU_ASSIGNMENT=cpu, or use legacy");
         if (c.fit_check == RAPIDGLM_FIT_CHECK_LEGACY) {
             crt_mode = CrtMode::original;
             philox_hazard = false;
@@ -427,7 +447,8 @@ std::unique_ptr<rapidglm_table> sceptre_table(const SceptreResult &r, int crt_dr
                   {"null_refined", static_cast<double>(r.null_refined)},
                   {"null_cold_refits", static_cast<double>(r.null_cold_refits)},
                   {"gpu_effect_fits", static_cast<double>(r.effects_on_gpu)},
-                  {"cpu_effect_fits", static_cast<double>(r.effects_on_cpu)}};
+                  {"cpu_effect_fits", static_cast<double>(r.effects_on_cpu)},
+                  {"legacy_bounded_nulls", static_cast<double>(r.legacy_bounded_nulls)}};
     t->scalars.emplace_back("division_mode", static_cast<int>(vmath::division_mode()));
     // By kind, in the order of RAPIDGLM_PAIR_*.
     const auto by_kind = [&](const char *name, const std::array<std::size_t, 3> &counts) {

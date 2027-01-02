@@ -24,6 +24,34 @@ percentile in half-percent steps. The empirical fallback uses the same
 fresh sample with inclusive counts and a plus-one correction. Probabilities
 are bounded above by one, including under exact ties.
 
+`legacy_gpu` keeps the stages, the score and the tail evaluation of this
+section and takes the draws and the fits from the CUDA workflow. The device
+generates every draw from the run's seed, the target and the number of the
+draw (Philox), with the law above: independent assignment of each cell with its
+fitted probability. The assignment model is the binomial fit of the device.
+The response model has the device's Poisson coefficients and the size
+estimate above, computed on the device in the same order with the Poisson
+means fixed: from t0 = n / sum((y_i / mu_i - 1)^2), Newton steps
+t <- |t| + score / information in the size, for at most 48 steps, first with
+the score and observed information of the likelihood and then with
+df - sum e_i^2 / (mu_i + mu_i^2 / t) and sum e_i^2 / (t + mu_i)^2 of the
+Pearson moment equation (e_i = y_i - mu_i, df = n - p). A step of at most
+2^-13 in absolute value ends an estimate; with neither, the value is t0. The
+result is bounded to 0.01 and 1,000. The sums over cells are the device's:
+the likelihood terms are t times the score and t^2 times its derivative,
+with the digamma differences summed over the distinct counts. The absolute
+tolerance gives values other than the maximum-likelihood size: the lower
+bound when t0 is near zero (a count in a cell of very low fitted mean), and
+t0 for counts that vary no more than Poisson counts. A fit that the device
+rejects takes the same order on the CPU. Statistics agree with the replay to
+the precision of the two Poisson fits (largest absolute difference 1.2e-6
+over 7,418 genes of the Gasperini screen). When the likelihood steps reach
+sizes of a million or more without an estimate, rounding decides in the
+replay whether a step passes the tolerance; the device's arithmetic can
+then give the other of the upper bound and t0 (59 of 2,400 simulated genes
+with at most Poisson variance, none with a mean below 0.1 a cell). P-values
+differ as under another random stream.
+
 Run `RAPIDGLM_CLI=build/rapidglm Rscript tests/legacy_sceptre.R` with the
 reference package installed for a synthetic comparison of the stages,
 statistics and p-values in all three directions. The C++ tests also check

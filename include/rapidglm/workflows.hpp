@@ -494,6 +494,23 @@ struct SceptreOptions {
         r.fit_check = FitCheck::legacy;
         r.seed = legacy::seed;
     }
+    // SCEPTRE 0.99.0's stages and tail rule on the device (legacy_gpu): the
+    // device generates the shared draws of a target from the run's seed and
+    // fits the assignment, response and effect models, as in the default CUDA
+    // workflow. Nothing is replayed on the host: no MT19937 table and no fits
+    // that follow R's. sceptre() refuses a run that would need them.
+    bool legacy_device = false;
+    void use_legacy_gpu() {
+        const auto seed = resampling.seed;
+        use_legacy();
+        resampling.seed = seed;
+        legacy_device = true;
+    }
+    // The replay of the package on the host: its MT19937 draws from seed 4 and
+    // fits that follow R's.
+    bool legacy_replay() const {
+        return effective_fit_check() == FitCheck::legacy && !legacy_device;
+    }
     FitCheck effective_fit_check() const {
         if (resampling.fit_check != FitCheck::sceptre_default)
             return resampling.fit_check;
@@ -562,6 +579,9 @@ struct SceptreResult {
     std::size_t samplers_cached = 0, samplers_rebuilt = 0;
     // Deferred effect fits (EffectFits::significant) by where they ran.
     std::size_t effects_on_gpu = 0, effects_on_cpu = 0;
+    // legacy_gpu: device fits of response nulls whose size, by the package's
+    // estimate, is at one of its bounds (legacy::size_min, legacy::size_max).
+    std::size_t legacy_bounded_nulls = 0;
 };
 namespace detail {
 // The O(p^2) part of a response's score state with complement controls: the
@@ -955,6 +975,16 @@ inline SceptreSetup sceptre_setup(const Matrix &design, const Responses &respons
         require(gpu_trial::mode != gpu_trial::Mode::crt ||
                     (o.batch_scoring && design.cols <= 7 && design.rows <= 1000000),
                 "legacy CUDA requires batched scores, at most 7 columns and 1000000 cells");
+        require(!o.legacy_device ||
+                    (gpu_trial::mode == gpu_trial::Mode::crt &&
+                     (o.crt_draw == CrtDraw::alias_philox || o.crt_draw == CrtDraw::hazard_philox)),
+                "legacy_gpu requires RAPIDGLM_GPU=crt and a device sampler (crt_draw alias_philox "
+                "or hazard_philox); legacy is the mode that runs on the CPU");
+#else
+        require(!o.legacy_device, "legacy_gpu requires a CUDA build");
+#endif
+#ifndef RAPIDGLM_GPU_FITS
+        require(!o.legacy_device, "legacy_gpu requires a build with GPU fits");
 #endif
         require(o.model.offset.empty() && o.model.weights.empty() && o.model.start.empty() &&
                     !o.model.cox_reid,
@@ -1562,7 +1592,14 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
 #else
     constexpr bool device_draws = false;
 #endif
-    const bool legacy_mode = o.effective_fit_check() == FitCheck::legacy;
+    // legacy_mode is the replay on the host. legacy_gpu keeps the stages and
+    // the tail rule (FitCheck::legacy) and takes every other path of the
+    // default CUDA workflow.
+    const bool legacy_mode = o.legacy_replay();
+    require(!o.legacy_device || (device_draws && reuse_draws && !shard.tasks && !shard.results &&
+                                 !shard.nulls && !shard.propensities),
+            "legacy_gpu draws and fits on the device: it needs batched scores, at most 7 design "
+            "columns and 1000000 cells, and cannot run in checkpoint tiles");
     const bool store_draws = reuse_draws && !device_draws && !legacy_mode;
     auto common_options = o.model;
     common_options.offset = subset(o.model.offset, cells);
@@ -1697,11 +1734,15 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     // compact coefficients and theta. Each worker reconstructs the per-cell
     // arrays on demand using the CPU scoring formulas.
     std::vector<FitResult> cuda_nulls;
+    std::atomic<std::size_t> legacy_bounded{0};
     const bool prefit = !legacy_mode && gpu_trial::mode == gpu_trial::Mode::crt &&
                         !o.fractional_assignments && o.high_moi && o.crt && !o.nt_controls &&
                         o.null_model == FitMethod::sceptre_null && !shard.nulls &&
                         cells.size() <= 1000000 && common_design.cols <= 7 &&
                         gpu_trial::fit_allowed(common_design, common_options);
+    require(!o.legacy_device || prefit,
+            "legacy_gpu fits the response models on the device, which this design or these fit "
+            "options do not allow (RAPIDGLM_GPU_FIT=cpu, or see docs/GPU_CRT.md); use legacy");
     auto prepare_nulls = [&](int pack_threads) {
         cuda_nulls.resize(batches.size());
         const auto rows = cells.size();
@@ -1740,8 +1781,17 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             if (selected.empty())
                 continue;
             packed.resize(selected.size() * rows);
-            auto results =
-                gpu_trial::fit_nulls(common_design, common_options, packed, offsets, true);
+            // legacy_gpu: the device returns SCEPTRE 0.99.0's estimate of the
+            // size, its early stop and bounds included. A fit that the device
+            // rejects takes the same order of estimates on the host
+            // (sceptre_fit_null), counted as a CPU retry in the run record.
+            auto results = gpu_trial::fit_nulls(common_design, common_options, packed, offsets,
+                                                true, o.legacy_device);
+            if (o.legacy_device)
+                for (const auto &fit : results)
+                    if (fit.ok() &&
+                        (fit.theta <= legacy::size_min || fit.theta >= legacy::size_max))
+                        ++legacy_bounded;
             for (std::size_t j = 0; j < selected.size(); ++j)
                 cuda_nulls[selected[j]] = std::move(results[j]);
         }
@@ -2349,6 +2399,10 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         // The assignment fit clears response offsets, weights and starts.
         // For complement controls its X is shared across all target contexts.
         // Keep the native path for sharded fits and draws stored on the host.
+        require(!o.legacy_device || gpu_trial::assignments_allowed(common_design, common_options),
+                "legacy_gpu fits the assignment models on the device, which needs an intercept in "
+                "the first design column and the default fit options "
+                "(RAPIDGLM_GPU_ASSIGNMENT=cpu turns it off); use legacy");
         if (!legacy_mode && !o.fractional_assignments && o.high_moi && !store_draws &&
             !shard.tasks && !shard.propensities &&
             gpu_trial::assignments_allowed(common_design, common_options)) {
@@ -2418,6 +2472,20 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
 #endif
             parallel_for(used.size(), o.threads, prepare_target);
 #ifdef RAPIDGLM_CUDA_TRIAL
+        if (o.legacy_device) {
+            // A target assigned in a sixteenth of the cells or more takes the
+            // direct sampler, whose draws the host makes.
+            std::size_t host = 0;
+            for (auto k : used) {
+                const auto &sampler = target_contexts[k]->sampler;
+                host += sampler && !(sampler->hazard && sampler->hazard->buckets);
+            }
+            if (host)
+                throw std::invalid_argument(
+                    "legacy_gpu: " + std::to_string(host) +
+                    " target(s) are assigned in too many cells for the device sampler, and "
+                    "their draws would be made on the host; use legacy");
+        }
         // A response may have few pairs while its targets recur in many other
         // responses. Rank the shared samplers by expected use across this run.
         gpu_trial::CrtCachePlan cache_plan;
@@ -2743,6 +2811,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                 }
                 require(!gpu_trial::crt_tuning.gasperini_tier2,
                         "gasperini_tier2 requires GPU-eligible sparse CRT pairs");
+                require(!o.legacy_device, "legacy_gpu: a pair left the device path");
 #endif
                 const auto draws = std::max(r.budgets.back(), r.confirmation_draws());
                 const auto bytes =
@@ -2839,6 +2908,9 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
     result.samplers_cached = samplers_cached;
     result.samplers_rebuilt = samplers_rebuilt;
     result.null_fits = null_fits;
+#ifdef RAPIDGLM_GPU_FITS
+    result.legacy_bounded_nulls = legacy_bounded;
+#endif
     result.null_start_used = refine ? NullStart::refine : NullStart::cold;
     result.null_refined = null_refined;
     result.null_cold_refits = null_cold_refits;
@@ -2941,6 +3013,11 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         // weights, a ridge, robust or Cox-Reid fits, more than 7 design columns
         // or 1,000,000 cells, non-targeting controls, fractional assignments
         // and warm_start_effects off.
+        require(
+            !o.legacy_device || selected.empty() ||
+                (o.warm_start_effects && gpu_trial::effects_allowed(common_design, common_options)),
+            "legacy_gpu fits the effects on the device, which needs warm_start_effects and "
+            "the default fit options; use legacy or effect_fits none");
         if (gpu_trial::mode == gpu_trial::Mode::crt && !selected.empty() && !o.nt_controls &&
             !o.fractional_assignments && o.warm_start_effects &&
             gpu_trial::effects_allowed(common_design, common_options)) {

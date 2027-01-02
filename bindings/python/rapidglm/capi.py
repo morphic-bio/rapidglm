@@ -932,7 +932,8 @@ def sceptre(design, responses, assignments, guides, pairs, moi="low", control_gr
             dispersion="ml", theta=None, tolerance=None, max_iterations=None, offset=None,
             seed=1, threads=1, stream_keys="identity", response_ids=None,
             adjustment_family="tested", family_size=None, null_start="refine",
-            batch_scoring=True, *, device="cpu", gasperini_tier2=False, legacy=False, _grid=None, division=None):
+            batch_scoring=True, *, device="cpu", gasperini_tier2=False, legacy=False,
+            legacy_gpu=False, _grid=None, division=None):
     """Perturbation screen analysis by the SCEPTRE method.
 
     responses: cells x genes; assignments: cells x guides (binary calls).
@@ -958,6 +959,13 @@ def sceptre(design, responses, assignments, guides, pairs, moi="low", control_gr
     CUDA builds also offer "alias_philox" and "hazard_philox" on both devices.
     legacy=True selects the 0.99.0 high-MOI CRT stream (fixed seed 4),
     a 499-draw screen and a separate 4,999-draw fit or empirical fallback.
+    legacy_gpu=True runs the same stages, tail rule and size estimate with
+    the draws generated and every model fitted on the GPU, from ``seed``. It
+    needs device="cuda" and crt_draw "alias_philox" (its default) or
+    "hazard_philox", and stops with an error where a draw or a fit would be
+    made on the CPU. legacy replays the package's random numbers on the CPU;
+    the two exclude each other. ``attrs["legacy_bounded_nulls"]`` counts the
+    response models whose size is at a bound of the package's estimate.
     fit_check selects the skew-normal check. The CPU default uses "ks", shares
     draws by target where supported and skips confirmation. "strict" checks
     the tail on independent streams and confirms small p-values with ten
@@ -1008,7 +1016,7 @@ def sceptre(design, responses, assignments, guides, pairs, moi="low", control_gr
     high = _choice("moi", moi, {"low": 0, "high": 1})
     backend = _choice("device", device, _DEVICES)
     if crt_draw is None:
-        crt_draw = "alias_philox" if gasperini_tier2 else "hazard"
+        crt_draw = "alias_philox" if gasperini_tier2 or legacy_gpu else "hazard"
     if lib.api_version < 7 and (device == "cuda" or gasperini_tier2 or
                                 crt_draw in ("alias_philox", "hazard_philox")):
         raise ValueError("CUDA SCEPTRE needs librapidglm_c with C API version 7 or newer")
@@ -1059,10 +1067,13 @@ def sceptre(design, responses, assignments, guides, pairs, moi="low", control_gr
         o.screen = float(screen)
     o.effect_fits = _choice("effect_fits", effect_fits, _EFFECT_FITS)
     o.crt_draw = _choice("crt_draw", crt_draw, _SCEPTRE_DRAWS)
-    if legacy:
+    if legacy and legacy_gpu:
+        raise ValueError("legacy and legacy_gpu are two modes: legacy replays the package's draws "
+                         "and fits on the CPU, legacy_gpu draws and fits on the GPU")
+    if legacy or legacy_gpu:
         if fit_check not in (None, "ks"):
-            raise ValueError("legacy cannot use strict checking")
-        o.fit_check = 3
+            raise ValueError(f"{'legacy_gpu' if legacy_gpu else 'legacy'} cannot use strict checking")
+        o.fit_check = 4 if legacy_gpu else 3
     elif fit_check is not None:
         o.fit_check = _choice("fit_check", fit_check, _FIT_CHECKS)
     if confirm_draws is not None:

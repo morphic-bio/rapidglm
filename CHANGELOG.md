@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Added `sceptre --legacy-gpu` (JSON `legacy_gpu`, Python `legacy_gpu=True`,
+  R `legacy_gpu = TRUE`, C `RAPIDGLM_FIT_CHECK_LEGACY_GPU`, C++
+  `SceptreOptions::use_legacy_gpu()`): SCEPTRE 0.99.0's stages and tail rule
+  with the draws generated on the device and the assignment, response and
+  effect models fitted on the device. `--legacy` remains the replay of the
+  package's random numbers and R's fits on the CPU. The size of a response
+  model is the package's estimate (its starting value, steps, stopping
+  tolerance, fallbacks and bounds), computed on the device; it is not always
+  the maximum-likelihood size. The new mode stops with an error when a draw or
+  a fit would be made on the CPU, and `tests/test_gpu_legacy.py` guards it. See
+  [usage](docs/CLI.md#the-same-procedure-on-the-gpu---legacy-gpu).
+
 ## 1.9.7 (2026-12-31)
 
 - Added optional dynamic confirmation to the adaptive CUDA CLI. A separate

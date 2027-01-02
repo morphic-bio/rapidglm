@@ -107,6 +107,9 @@ inline FitResult glm(const Matrix &x, const Vector &y, Family family) {
     return out;
 }
 
+// The reference's bounds of the NB size.
+inline constexpr double size_min = .01, size_max = 1000.;
+
 // Conditional NB size, with the reference's fallback order. Cache special
 // functions at common integer counts, since most entries are zero or one.
 inline double size_parameter(const Vector &y, const Vector &mu, std::size_t df) {
@@ -116,7 +119,7 @@ inline double size_parameter(const Vector &y, const Vector &mu, std::size_t df) 
         error += e * e;
     }
     const double initial = y.size() / error;
-    const auto clip = [](double t) { return std::clamp(t, .01, 1000.); };
+    const auto clip = [](double t) { return std::clamp(t, size_min, size_max); };
     if (!std::isfinite(initial))
         return 1000.;
     const double eps = std::sqrt(std::sqrt(std::numeric_limits<double>::epsilon()));
