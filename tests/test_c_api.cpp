@@ -454,7 +454,9 @@ void check_sceptre_table(const rapidglm_table *t, const SceptreResult &r) {
         BOOST_TEST(scalar(key) == 0.0);
     BOOST_TEST(scalar("gpu_effect_fits") == 0.0);
     BOOST_TEST(scalar("cpu_effect_fits") == static_cast<double>(r.effects_on_cpu));
-    BOOST_TEST(rapidglm_table_scalars(t) == 31u);
+    // Counted in the device mode (RAPIDGLM_FIT_CHECK_LEGACY_GPU) only.
+    BOOST_TEST(scalar("legacy_bounded_nulls") == 0.0);
+    BOOST_TEST(rapidglm_table_scalars(t) == 32u);
     BOOST_TEST(scalar("division_mode") == rapidglm_division_mode());
 }
 } // namespace
