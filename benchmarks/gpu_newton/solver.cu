@@ -490,6 +490,57 @@ __global__ void legacy_size_start(State *states, const double *mu, const double 
     ids[atomicAdd(remaining, 1)] = f;
 }
 
+// digamma and trigamma of a positive argument to the rounding of a double: the
+// recurrence up to 20, then the asymptotic series.
+__device__ double legacy_digamma(double x) {
+    double r = 0;
+    for (; x < 20; x += 1)
+        r -= 1 / x;
+    const double f = 1 / (x * x);
+    return r + log(x) - .5 / x -
+           f * (1. / 12 - f * (1. / 120 - f * (1. / 252 - f * (1. / 240 - f * (1. / 132)))));
+}
+__device__ double legacy_trigamma(double x) {
+    double r = 0;
+    for (; x < 20; x += 1)
+        r += 1 / (x * x);
+    const double f = 1 / (x * x);
+    return r + 1 / x + .5 * f +
+           f / x * (1. / 6 - f * (1. / 30 - f * (1. / 42 - f * (1. / 30 - f * (5. / 66)))));
+}
+
+// The score and the information of the likelihood in the size, each cell's
+// term as legacy::size_parameter and the package form it: from digamma and
+// trigamma values, log(t) + 1 and log(t + mu). These are numbers of about 7,
+// and the term left after they cancel is far smaller once the size is large,
+// so the rounding of a double stays in the sums. Where the likelihood has its
+// maximum at a size of about 100 or more, a step of that rounding is above the
+// package's tolerance: the package finds no likelihood estimate and goes on to
+// the moment equation. Sums without the cancellation (conditional_rows)
+// converge there, to another size. The device keeps the package's form so that
+// it takes the package's route.
+__global__ void legacy_likelihood_rows(const State *states, const int *ids, const double *mu,
+                                       const double *counts, int n, double *partial) {
+    const int b = blockIdx.y, f = ids[b];
+    const double t = states[f].fit.theta, log_t = log(t);
+    __shared__ double psi[65], tri[65];
+    if (threadIdx.x <= 64) {
+        psi[threadIdx.x] = legacy_digamma(t + threadIdx.x);
+        tri[threadIdx.x] = legacy_trigamma(t + threadIdx.x);
+    }
+    __syncthreads();
+    double v[3]{};
+    for (int i = blockIdx.x * block + threadIdx.x; i < n; i += block * gridDim.x) {
+        const double y = counts[f * n + i], a = t + y, c = t + mu[f * n + i];
+        const bool listed = y <= 64 && y == floor(y);
+        const double digamma = listed ? psi[int(y)] : legacy_digamma(a);
+        const double trigamma = listed ? tri[int(y)] : legacy_trigamma(a);
+        v[1] += digamma - psi[0] + log_t + 1 - log(c) - a / c;
+        v[2] += tri[0] - trigamma - 1 / t + 2 / c - a / (c * c);
+    }
+    collapse(v, partial + (b * gridDim.x + blockIdx.x) * 3, 0, 3);
+}
+
 // The two sums of the moment equation at the current size.
 __global__ void legacy_moment_rows(const State *states, const int *ids, const double *mu,
                                    const double *counts, int n, double *partial) {
@@ -504,8 +555,7 @@ __global__ void legacy_moment_rows(const State *states, const int *ids, const do
     collapse(v, partial + (b * gridDim.x + blockIdx.x) * 3, 0, 3);
 }
 
-// One step of one estimate. conditional_rows gives t times the score and
-// t squared times its derivative, so the step in the size is score / info.
+// One step of one estimate: the step in the size is score / info.
 template <bool moments>
 __global__ void legacy_size_step(State *states, const int *ids, const double *stats, int ld,
                                  int count, double df, int *next, int *remaining) {
@@ -516,8 +566,8 @@ __global__ void legacy_size_step(State *states, const int *ids, const double *st
     State &s = states[f];
     const double *v = stats + i * ld;
     double t = s.fit.theta;
-    const double score = moments ? df - v[1] : v[1] / t;
-    const double info = moments ? v[2] : -v[2] / (t * t);
+    const double score = moments ? df - v[1] : v[1];
+    const double info = v[2];
     ++s.fit.evaluations;
     bool failed = !isfinite(info) || info == 0;
     if (!failed) {
@@ -1149,7 +1199,9 @@ struct Solver::Impl {
                             legacy_size_step<true><<<blocks, block>>>(
                                 state.ptr, ids, stats.ptr, ld, active, n - p, next, remaining.ptr);
                         } else {
-                            likelihood_sums(active);
+                            legacy_likelihood_rows<<<dim3(segments, active), block>>>(
+                                state.ptr, ids, scores.ptr, y.ptr, n, partial.ptr);
+                            merge<3><<<active, 32>>>(partial.ptr, segments, stats.ptr, ld);
                             legacy_size_step<false><<<blocks, block>>>(
                                 state.ptr, ids, stats.ptr, ld, active, n - p, next, remaining.ptr);
                         }
