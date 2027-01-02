@@ -76,13 +76,16 @@ struct Effect {
 using EffectCells = std::function<bool(std::size_t pair, std::uint32_t *cells)>;
 // starts holds each pair's null fit. A pair without a usable one, a fit that does
 // not converge and pairs left when device memory runs out come back as NaN.
+// legacy_stop (legacy_gpu): a fit whose counts or assignments are all zero in a
+// group of cells has a coefficient that runs to minus infinity. It returns the
+// first point that met the package's deviance rule, and stays on the device.
 std::vector<Effect> fit_effects(const Matrix &x, const FitOptions &o,
                                 const std::vector<const FitResult *> &starts,
-                                const EffectCells &cells, int threads);
+                                const EffectCells &cells, int threads, bool legacy_stop = false);
 // Frees the device memory of the null fits.
 void release_fits() noexcept;
 bool assignments_allowed(const Matrix &x, const FitOptions &o);
-std::vector<Vector> fit_assignments(const Matrix &x, const Vector &xy);
+std::vector<Vector> fit_assignments(const Matrix &x, const Vector &xy, bool legacy_stop = false);
 bool fit_allowed(const Matrix &x, const FitOptions &o);
 // legacy_size: the conditional fit with SCEPTRE 0.99.0's estimate of the size
 // (legacy::size_parameter) in place of the maximum-likelihood value.

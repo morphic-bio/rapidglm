@@ -2430,7 +2430,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                         sum[j] += common_design(i, j);
                 std::copy(sum.begin(), sum.end(), xy.data() + q * p);
             });
-            auto fits = gpu_trial::fit_assignments(common_design, xy);
+            auto fits = gpu_trial::fit_assignments(common_design, xy, o.legacy_device);
             for (std::size_t q = 0; q < used.size(); ++q) {
                 if (fits[q].empty())
                     continue; // fit_propensity will retry with the ordinary CPU solver.
@@ -3098,8 +3098,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                     out[i] |= 0x80000000u;
                 return counted;
             };
-            const auto fits =
-                gpu_trial::fit_effects(common_design, common_options, starts, pack, o.threads);
+            const auto fits = gpu_trial::fit_effects(common_design, common_options, starts, pack,
+                                                     o.threads, o.legacy_device);
             std::size_t left = 0;
             for (std::size_t s = 0; s < selected.size(); ++s) {
                 if (!std::isfinite(fits[s].estimate)) {

@@ -69,7 +69,7 @@ __global__ void effect_restart(const Result *start, int q, State *states, int m,
     s.fit.theta = start[f].theta;
     s.fit.steps = s.fit.retries = s.fit.evaluations = 0;
     s.age = 0;
-    s.pending = false;
+    s.pending = s.saved = false;
     next[atomicAdd(remaining, 1)] = f;
 }
 
@@ -169,11 +169,14 @@ struct Effects::Impl {
         }
     }
 
-    template <int Q> void fit(int m, const std::uint32_t *host, const Result *start, Result *out) {
+    template <int Q>
+    void fit(int m, const std::uint32_t *host, const Result *start, Result *out, bool legacy_stop) {
         constexpr int p = Q + 1, K = width(p);
         cells.load(host, static_cast<std::size_t>(n) * m);
         results.load(start, m);
         check(cudaMemset(state.ptr, 0, sizeof(State) * m));
+        if (legacy_stop)
+            legacy_stop_all<<<(m + block - 1) / block, block>>>(state.ptr, m);
         effect_initialize<<<m, block>>>(cells.ptr, n, results.ptr, Q, state.ptr, first.ptr);
         check(cudaGetLastError());
         int active = m, *ids = first.ptr, *next = second.ptr;
@@ -220,24 +223,25 @@ Effects::Effects(int n, int q, int capacity, const double *x, const double *offs
     impl->offsets.load(offset, n);
 }
 Effects::~Effects() = default;
-void Effects::fit(int m, const std::uint32_t *cells, const Result *start, Result *out) {
+void Effects::fit(int m, const std::uint32_t *cells, const Result *start, Result *out,
+                  bool legacy_stop) {
     if (m < 1 || m > impl->capacity)
         throw std::invalid_argument("unsupported GPU effect batch size");
     switch (impl->q) {
     case 1:
-        return impl->fit<1>(m, cells, start, out);
+        return impl->fit<1>(m, cells, start, out, legacy_stop);
     case 2:
-        return impl->fit<2>(m, cells, start, out);
+        return impl->fit<2>(m, cells, start, out, legacy_stop);
     case 3:
-        return impl->fit<3>(m, cells, start, out);
+        return impl->fit<3>(m, cells, start, out, legacy_stop);
     case 4:
-        return impl->fit<4>(m, cells, start, out);
+        return impl->fit<4>(m, cells, start, out, legacy_stop);
     case 5:
-        return impl->fit<5>(m, cells, start, out);
+        return impl->fit<5>(m, cells, start, out, legacy_stop);
     case 6:
-        return impl->fit<6>(m, cells, start, out);
+        return impl->fit<6>(m, cells, start, out, legacy_stop);
     case 7:
-        return impl->fit<7>(m, cells, start, out);
+        return impl->fit<7>(m, cells, start, out, legacy_stop);
     }
 }
 

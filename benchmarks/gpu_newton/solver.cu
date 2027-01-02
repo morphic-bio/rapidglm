@@ -52,6 +52,10 @@ struct State {
     int age;
     bool pending, held, approximate;
     int above[64];
+    // legacy_stop: the first point of a stage that met the package's deviance
+    // rule, with the pilot's two moment sums there.
+    double kept[max_p], kept_theta, kept_loglik, kept_moment[2];
+    bool legacy_stop, saved;
 };
 constexpr int block = 128;
 constexpr double tolerance = 1e-9;
@@ -306,6 +310,30 @@ __device__ void propose(State &s, int p) {
         s.fit.theta = fmin(1e8, fmax(1e-6, exp(log(s.base_theta) + s.step * s.du)));
     s.pending = true;
 }
+// The package's fits stop on the deviance alone (glm.fit). Where the counts
+// are all zero in a group of cells, the group's coefficient runs to minus
+// infinity: the fitted means settle, the coefficients never do, and the fit
+// ends here in a failure status. A fit of the legacy task then returns the
+// first point that met the package's rule, as converged. True if it did.
+__device__ bool settle(State &s, int p, bool pilot) {
+    if (!s.legacy_stop || !s.saved)
+        return false;
+    for (int j = 0; j < p; ++j)
+        s.fit.beta[j] = s.kept[j];
+    s.fit.theta = s.kept_theta;
+    s.fit.loglik = s.kept_loglik;
+    s.fit.status = 0;
+    s.pending = s.saved = false;
+    if (pilot) {
+        const double t = s.kept_moment[1] > 0 ? s.kept_moment[0] / s.kept_moment[1] : 1e8;
+        if (!(t > 1e-6 && t < 1e8))
+            s.fit.status = 3;
+        else
+            s.fit.theta = t;
+        s.age = 0;
+    }
+    return true;
+}
 __device__ bool accept(State &s, const double *v, int p, bool pilot) {
     if (s.fit.status)
         return false;
@@ -314,6 +342,7 @@ __device__ bool accept(State &s, const double *v, int p, bool pilot) {
     if (!isfinite(ll) || (s.pending && ll < s.previous - 1e-12 * (1 + fabs(s.previous)))) {
         if (!s.pending || s.step < 0x1p-38) {
             s.fit.status = 2;
+            settle(s, p, pilot);
             return false;
         }
         ++s.fit.retries;
@@ -322,6 +351,16 @@ __device__ bool accept(State &s, const double *v, int p, bool pilot) {
         return false;
     }
     s.fit.loglik = ll;
+    if (s.legacy_stop && !s.saved && s.pending && !s.held && !s.approximate && s.step == 1 &&
+        2 * fabs(ll - s.previous) < legacy_deviance_tolerance * (0.1 + fabs(ll))) {
+        s.saved = true;
+        for (int j = 0; j < p; ++j)
+            s.kept[j] = s.fit.beta[j];
+        s.kept_theta = s.fit.theta;
+        s.kept_loglik = ll;
+        s.kept_moment[0] = pilot ? v[3] : 0;
+        s.kept_moment[1] = pilot ? v[4] : 0;
+    }
     if (s.pending && !s.held && !s.approximate && s.step == 1 && s.change < tolerance &&
         2 * fabs(ll - s.previous) < tolerance * (0.1 + fabs(ll))) {
         s.pending = false;
@@ -339,9 +378,16 @@ __device__ bool accept(State &s, const double *v, int p, bool pilot) {
     s.previous = ll;
     if (++s.age > 100) {
         s.fit.status = 4;
+        settle(s, p, pilot);
         return false;
     }
     return true;
+}
+// The fits of the legacy task and of its effects may stop by the package's rule.
+__global__ void legacy_stop_all(State *states, int count) {
+    const int f = blockIdx.x * blockDim.x + threadIdx.x;
+    if (f < count)
+        states[f].legacy_stop = true;
 }
 
 // In a SCEPTRE null only log(theta) varies after the Poisson pilot.
@@ -562,8 +608,11 @@ __device__ __forceinline__ void solve_one(State &s, const double *v, int p, Mode
             }
         }
         __syncthreads();
-        if (!proceed)
+        if (!proceed) {
+            if (lane == 0 && !initial && !final_pass)
+                settle(s, p, pilot);
             return;
+        }
         if (lane >= j && lane < p)
             l[lane][j] = lane == j ? pivot : a / pivot;
         __syncthreads();
@@ -658,6 +707,7 @@ __device__ __forceinline__ void solve_one(State &s, const double *v, int p, Mode
         }
         if (!isfinite(g) || !isfinite(h)) {
             fit.status = 6;
+            settle(s, p, pilot);
             return;
         }
         if (fabs(g) >= 1e-10) {
@@ -986,6 +1036,8 @@ struct Solver::Impl {
             initialize<<<fits, block>>>(y.ptr, permuted ? shuffled->ptr : offsets.ptr, n,
                                         scores.ptr, state.ptr, first.ptr,
                                         small && policy == tuned && model != poisson, permuted);
+            if (legacy)
+                legacy_stop_all<<<(fits + block - 1) / block, block>>>(state.ptr, fits);
             check(cudaGetLastError());
             product(x.ptr, p, scores.ptr, fits, stats.ptr, p);
             start_beta<<<fits, 64>>>(inverse.ptr, stats.ptr, p, state.ptr);
@@ -1156,6 +1208,9 @@ constexpr int aw = 1 + ap + tri(ap);
 struct AssignmentState {
     Assignment fit;
     double xy[ap], previous;
+    // legacy_stop: the first point that met the package's deviance rule.
+    double kept[ap];
+    bool legacy_stop, saved;
 };
 
 __global__ void assignment_rows(const double *xt, int n, int p, const AssignmentState *states,
@@ -1174,8 +1229,10 @@ __global__ void assignment_rows(const double *xt, int n, int p, const Assignment
                 eta += x[j] * fit.beta[j];
             }
         }
-        // Defer extreme probabilities and possible separation to the CPU.
-        if (!(fabs(eta) < 27.5)) {
+        // Defer extreme probabilities and possible separation to the CPU. With
+        // the package's stopping rule they stay: the fit ends before a fitted
+        // value can leave the range of exp().
+        if (!(fabs(eta) < (states[f].legacy_stop ? 700. : 27.5))) {
             sums[0] = INFINITY;
             continue;
         }
@@ -1197,7 +1254,11 @@ __global__ void assignment_rows(const double *xt, int n, int p, const Assignment
 // The scaled information matrix has unit diagonal and at most seven rows.
 // Estimate a lower bound on its reciprocal condition number from
 // ||A||_1 <= p and ||A^-1||_1 <= sqrt(p) * ||L^-1||_F^2.
-__device__ bool assignment_direction(const double *gram, double *delta, int p) {
+// wide: the bounds of a fit with the package's stopping rule. Where a target
+// has no cell in a group, the group's centered column and the intercept
+// become collinear as the group's weights vanish; the package's rule is met
+// when their share is near 1e-8, past the ordinary bounds.
+__device__ bool assignment_direction(const double *gram, double *delta, int p, bool wide) {
     double l[ap][ap], scale[ap];
     for (int j = 0; j < p; ++j) {
         scale[j] = sqrt(gram[tri(j) + j]);
@@ -1209,7 +1270,7 @@ __device__ bool assignment_direction(const double *gram, double *delta, int p) {
             for (int m = 0; m < k; ++m)
                 v -= l[j][m] * l[k][m];
             if (j == k) {
-                if (!(v > 1e-10))
+                if (!(v > (wide ? 1e-13 : 1e-10)))
                     return false;
                 l[j][j] = sqrt(v);
                 delta[j] /= l[j][j];
@@ -1230,7 +1291,7 @@ __device__ bool assignment_direction(const double *gram, double *delta, int p) {
             norm += v[j] * v[j];
         }
     }
-    if (!(p * sqrt(double(p)) * norm < 1e8))
+    if (!(p * sqrt(double(p)) * norm < (wide ? 1e11 : 1e8)))
         return false;
     for (int j = p - 1; j >= 0; --j) {
         for (int k = j + 1; k < p; ++k)
@@ -1269,8 +1330,17 @@ __global__ void assignment_step(AssignmentState *states, const double *partial, 
     }
     // Accept only improving full steps up to reduction roundoff. If a
     // search is necessary, restart with RapidGLM's safeguarded CPU fit.
-    if (!isfinite(ll) || ll < s.previous - 1e-12 * (1 + fabs(ll)) ||
-        !assignment_direction(sums + 1 + ap, d, p))
+    if (!isfinite(ll) || ll < s.previous - 1e-12 * (1 + fabs(ll)))
+        return;
+    // The package's rule, on the deviance -2 ll of this point and the last:
+    // a fit that fails later returns the first point that met it.
+    if (s.legacy_stop && !s.saved &&
+        2 * fabs(ll - s.previous) < legacy_deviance_tolerance * (0.1 - 2 * ll)) {
+        s.saved = true;
+        for (int j = 0; j < p; ++j)
+            s.kept[j] = fit.beta[j];
+    }
+    if (!assignment_direction(sums + 1 + ap, d, p, s.legacy_stop))
         return;
     double change = 0, predicted = 0;
     for (int j = 0; j < p; ++j) {
@@ -1288,7 +1358,8 @@ __global__ void assignment_step(AssignmentState *states, const double *partial, 
 }
 } // namespace
 
-void assignments(int n, int p, int count, const double *x, const double *xy, Assignment *out) {
+void assignments(int n, int p, int count, const double *x, const double *xy, Assignment *out,
+                 bool legacy_stop) {
     if (n <= p || n > 1000000 || p < 1 || p > ap || count < 1 || count > assignment_batch)
         throw std::invalid_argument("unsupported GPU assignment dimensions");
     const int segments = (n + 2047) / 2048;
@@ -1315,6 +1386,7 @@ void assignments(int n, int p, int count, const double *x, const double *xy, Ass
         for (int j = 0; j < p; ++j)
             s.xy[j] = std::fma(-k, center[j], xy[i * p + j]);
         s.fit.status = 1;
+        s.legacy_stop = legacy_stop;
         if (k > 0 && k < n) {
             s.fit.beta[0] = std::log(k / (n - k));
             s.previous = -INFINITY;
@@ -1323,7 +1395,7 @@ void assignments(int n, int p, int count, const double *x, const double *xy, Ass
     }
     xt.load(centered.data(), n * p);
     states.load(host.data(), count);
-    for (int i = 0; i < 20; ++i) {
+    for (int i = 0; i < (legacy_stop ? legacy_assignment_steps : 20); ++i) {
         assignment_rows<<<dim3(segments, count), block>>>(xt.ptr, n, p, states.ptr, partial.ptr);
         assignment_step<<<count, 32>>>(states.ptr, partial.ptr, segments, p);
     }
@@ -1332,6 +1404,12 @@ void assignments(int n, int p, int count, const double *x, const double *xy, Ass
                      cudaMemcpyDeviceToHost));
     for (int i = 0; i < count; ++i) {
         out[i] = host[i].fit;
+        // A group of cells without the target: its coefficient runs to minus
+        // infinity. The fit returns the point that met the package's rule.
+        if (out[i].status && host[i].saved) {
+            std::copy_n(host[i].kept, p, out[i].beta);
+            out[i].status = 0;
+        }
         if (!out[i].status) {
             for (int j = 1; j < p; ++j)
                 out[i].beta[0] -= center[j] * out[i].beta[j];

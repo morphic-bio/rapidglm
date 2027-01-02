@@ -86,7 +86,7 @@ bool effects_allowed(const Matrix &x, const FitOptions &o) {
 
 std::vector<Effect> fit_effects(const Matrix &x, const FitOptions &o,
                                 const std::vector<const FitResult *> &starts,
-                                const EffectCells &cells, int threads) {
+                                const EffectCells &cells, int threads, bool legacy_stop) {
     const auto begin = std::chrono::steady_clock::now();
     const std::size_t n = x.rows, q = x.cols;
     std::vector<Effect> result(starts.size());
@@ -150,7 +150,7 @@ std::vector<Effect> fit_effects(const Matrix &x, const FitOptions &o,
             // One thread drives the GPU while the others prepare the next batch.
             parallel_for(1 + count(at + batch), threads, [&](std::size_t j) {
                 if (!j)
-                    solver->fit(m, now, start.data(), models.data());
+                    solver->fit(m, now, start.data(), models.data(), legacy_stop);
                 else
                     pack(at + batch, j - 1, next);
             });
@@ -199,7 +199,7 @@ bool assignments_allowed(const Matrix &x, const FitOptions &o) {
     return true;
 }
 
-std::vector<Vector> fit_assignments(const Matrix &x, const Vector &xy) {
+std::vector<Vector> fit_assignments(const Matrix &x, const Vector &xy, bool legacy_stop) {
     require(x.cols && xy.size() % x.cols == 0, "invalid assignment sufficient statistics");
     const auto count = xy.size() / x.cols;
     std::vector<Vector> result(count);
@@ -209,7 +209,7 @@ std::vector<Vector> fit_assignments(const Matrix &x, const Vector &xy) {
         std::vector<gpu_newton::Assignment> fits(k);
         try {
             gpu_newton::assignments(x.rows, x.cols, k, x.values.data(), xy.data() + base * x.cols,
-                                    fits.data());
+                                    fits.data(), legacy_stop);
         } catch (const gpu_newton::OutOfMemory &) {
             width = k / 2; // targets left over are fitted on the CPU
             continue;

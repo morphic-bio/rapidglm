@@ -15,6 +15,11 @@ device draws each of its cells, so its pairs stay on the device too.
 The size of a response model is the package's estimate, not the
 maximum-likelihood value: its starting value, steps, stopping rule, fallbacks
 and bounds, computed on the device.
+
+A gene without counts, or a target without cells, in one group of a 0/1 design
+column has a coefficient that runs to minus infinity. The package's fits stop
+on the deviance, and the device returns the first point that meets that rule:
+these fits stay on the device too.
 """
 import json
 import math
@@ -183,6 +188,73 @@ class LegacyGpu(unittest.TestCase):
             self.refused("packed", "hazard_philox has no device sampler for them",
                          legacy_gpu=True, crt_draw="hazard_philox",
                          assignments=config["assignments"])
+
+    def grouped(self):
+        """The screen with three groups of cells in two 0/1 design columns, and
+        three models with a coefficient that runs to minus infinity. Gene 0 has
+        no counts in the second group and gene 1 none in the first, the
+        intercept's; target 0 is in no cell of the third group."""
+        design = [line.split("\t")
+                  for line in pathlib.Path(self.config["design"]).read_text().splitlines()]
+        for i, row in enumerate(design):
+            row[1:3] = [repr(float(i % 3 == 1)), repr(float(i % 3 == 2))]
+
+        def without(lines, index, group):
+            kept = [line for line in lines[2:]
+                    if not (int(line.split()[0]) - 1 == index
+                            and (int(line.split()[1]) - 1) % 3 == group)]
+            rows, cells, _ = lines[1].split()
+            return [lines[0], f"{rows} {cells} {len(kept)}"] + kept
+
+        def lines(key):
+            return pathlib.Path(self.config[key]).read_text().splitlines()
+
+        counts = without(without(lines("responses"), 0, 1), 1, 0)
+        return dict(
+            self.config,
+            design=self.data.file("groups_x.tsv", "".join("\t".join(r) + "\n" for r in design)),
+            responses=self.data.file("groups_y.mtx", "\n".join(counts) + "\n"),
+            assignments=self.data.file("groups_g.mtx",
+                                       "\n".join(without(lines("assignments"), 0, 2)) + "\n"))
+
+    def test_fits_with_an_infinite_coefficient_stay_on_the_device(self):
+        config = self.grouped()
+        rows, record, log = self.effects.run_screen("groups", config, legacy_gpu=True)
+        self.assertTrue(all(r["status"] == "ok" for r in rows))
+        self.assertEqual(len(rows), GENES * TARGETS)
+        with self.subTest("no fit leaves the device"):
+            self.assertEqual(record["gpu_fit"]["attempted"], GENES)
+            self.assertEqual(record["gpu_fit"]["cpu_retries"], 0)
+            self.assertEqual(record["gpu_assignment"]["attempted"], TARGETS)
+            self.assertEqual(record["gpu_assignment"]["cpu_retries"], 0)
+            self.effects.on_gpu(rows, record, log)
+            # Pairs of the two genes are among the discoveries, so their
+            # effect models were fitted as well.
+            for gene in (0, 1):
+                self.assertTrue(any(int(r["response"]) == gene and r["log2fc"] not in ("", "NA")
+                                    for r in rows), gene)
+        with self.subTest("the statistics are those of the replay"):
+            replay, old, _ = self.effects.run_screen("groups_replay", config, gpu=False,
+                                                     legacy=True, effect_fits="none")
+            self.same_statistics(rows, replay)
+        with self.subTest("the effects are those of the CPU fit"):
+            # The default workflow's effect fits on the CPU, for the pairs both found.
+            cpu, _, _ = self.effects.run_screen("groups_cpu", config, gpu=False, legacy=True)
+            shared = 0
+            for a, b in zip(rows, cpu):
+                if a["log2fc"] in ("", "NA") or b["log2fc"] in ("", "NA"):
+                    continue
+                shared += 1
+                for key in test_gpu_effects.EFFECTS:
+                    self.assertTrue(math.isclose(float(a[key]), float(b[key]), rel_tol=1e-4),
+                                    (a["response"], a["target"], key, a[key], b[key]))
+            self.assertGreaterEqual(shared, 12)
+        with self.subTest("other modes keep their own rule"):
+            # The default workflow sends these fits to the CPU, as before.
+            default = dict(config, approximation="no_approximation", budgets=[499, 4999],
+                           reuse_draws=False, crt_draw="alias_philox")
+            _, other, _ = self.effects.run_screen("groups_default", default)
+            self.assertGreater(other["gpu_assignment"]["cpu_retries"], 0)
 
     def test_settings_that_need_the_host_are_refused(self):
         # Fits on the CPU, draws on the CPU, or no device at all: an error, not a slower run.

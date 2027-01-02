@@ -20,6 +20,11 @@ enum class Task { direct, permutation, conditional, legacy };
 // The bounds, the absolute tolerance of a step and the steps of one estimate.
 constexpr double legacy_size_min = .01, legacy_size_max = 1000., legacy_size_tolerance = 0x1p-13;
 constexpr int legacy_size_steps = 48;
+// glm.fit's stopping rule, which the package's fits use: the deviance changes
+// by less than this share of itself. A fit of the legacy task that fails after
+// it met the rule returns the first point that met it (see settle()).
+constexpr double legacy_deviance_tolerance = 1e-8;
+constexpr int legacy_assignment_steps = 25;
 struct Result {
     double beta[max_p], se[max_p], theta, loglik;
     int status, steps, retries, evaluations;
@@ -67,7 +72,10 @@ class Effects {
     ~Effects();
     // Start at beta[0..q) and theta of each result, with indicator coefficient 0.
     // out gets the estimates, standard errors and a status, 0 if converged.
-    void fit(int m, const std::uint32_t *cells, const Result *start, Result *out);
+    // legacy_stop: a fit may stop by the package's deviance rule, as the fits
+    // of the legacy task.
+    void fit(int m, const std::uint32_t *cells, const Result *start, Result *out,
+             bool legacy_stop = false);
 };
 // Host memory for uploads: page-locked where the system allows it.
 class Staging {
@@ -91,5 +99,8 @@ struct Assignment {
     double beta[assignment_columns];
     int status, evaluations; // zero status means converged, otherwise retry on CPU
 };
-void assignments(int n, int p, int count, const double *x, const double *xy, Assignment *out);
+// legacy_stop: a fit that fails after it met the package's deviance rule
+// returns the first point that met it, and no fitted value is too extreme.
+void assignments(int n, int p, int count, const double *x, const double *xy, Assignment *out,
+                 bool legacy_stop = false);
 } // namespace gpu_newton
