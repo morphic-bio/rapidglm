@@ -152,6 +152,7 @@ class CudaBindings(unittest.TestCase):
         self.assertEqual((attrs["gpu_effect_fits"], attrs["cpu_effect_fits"]),
                          (int(frame.log2fc.notna().sum()), 0))
         self.assertEqual(attrs["legacy_bounded_nulls"], record["legacy_bounded_nulls"])
+        self.assertEqual(attrs["legacy_dense_pairs"], record["legacy_dense_pairs"])
         for key in ("draws", "statistic", "p_value", "adjusted_p", "approximation"):
             np.testing.assert_array_equal(frame[key], [float(r[key]) for r in rows])
         pd.testing.assert_frame_equal(auto, frame)
@@ -174,6 +175,29 @@ class CudaBindings(unittest.TestCase):
             other = self.run_screen("cuda", legacy_gpu=True)
         np.testing.assert_array_equal(other.statistic, frame.statistic)
         self.assertFalse(np.array_equal(other.p_value, frame.p_value))
+
+    def test_legacy_gpu_draws_a_target_in_many_cells_on_the_device(self):
+        # A target in a third of the cells has no alias table. The device
+        # draws each of its cells: no draw and no fit goes to the CPU.
+        calls = self.inputs[2].tolil()
+        calls[np.random.default_rng(3).random(calls.shape[0]) < 1 / 3, 0] = 1
+        self.inputs[2] = calls.tocsc()
+        name = self.inputs[3].target.iloc[0]
+        with patch.dict(os.environ, RAPIDGLM_GPU_FIT="compact", RAPIDGLM_GPU_ASSIGNMENT="binomial"):
+            frame = self.run_screen("cuda", legacy_gpu=True)
+            with self.assertRaisesRegex(ValueError, "hazard_philox has no device sampler"):
+                self.run_screen("cuda", legacy_gpu=True, crt_draw="hazard_philox")
+        attrs = frame.attrs
+        dense = int(((frame.target == name) & (frame.draws > 0)).sum())
+        self.assertGreater(dense, 0)
+        self.assertEqual(attrs["legacy_dense_pairs"], dense)
+        self.assertEqual((attrs["device_used"], attrs["crt_draw_used"]), ("cuda", "alias_philox"))
+        self.assertTrue(frame.draws.isin([499, 5498]).all())
+        self.assertEqual(attrs["gpu_draws"], frame.draws.sum())
+        self.assertGreater(attrs["gpu_null_attempts"], 0)
+        self.assertGreater(attrs["gpu_assignment_attempts"], 0)
+        self.assertEqual((attrs["gpu_null_retries"], attrs["gpu_assignment_retries"],
+                          attrs["cpu_effect_fits"]), (0, 0, 0))
 
     def test_ks_check_shares_the_draws_of_a_target(self):
         # Copy the tested response. Its pairs share the draws of their targets.

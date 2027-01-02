@@ -186,7 +186,9 @@ and the environment of the previous section.
 `rapidglm sceptre config.json --legacy-gpu` keeps the draws and the fits of
 this section and replaces the budgets and the KS check by the package's
 procedure: a 499-draw screen at 0.02, then 4,999 fresh draws for the package's
-skew-normal rule and empirical fallback. `--legacy` is the replay of the
+skew-normal rule and empirical fallback. It also draws a target assigned in a
+sixteenth of the cells or more on the device, so every pair of a screen with
+many guides in a cell stays there. `--legacy` is the replay of the
 package's random numbers and R's fits on the CPU. See
 [the two modes](CLI.md#the-same-procedure-on-the-gpu---legacy-gpu).
 

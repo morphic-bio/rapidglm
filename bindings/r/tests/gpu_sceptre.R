@@ -39,6 +39,7 @@ if (Sys.getenv("RAPIDGLM_TEST_CUDA") == "1") {
             run$gpu_null_attempts > 0, run$gpu_null_retries == 0,
             run$gpu_assignment_attempts > 0, run$gpu_assignment_retries == 0,
             run$cpu_effect_fits == 0, !is.null(run$legacy_bounded_nulls),
+            run$legacy_dense_pairs == 0,
             identical(device, test("auto", legacy_gpu = TRUE, seed = 7)))
   # The seed is the run's: other draws, the same statistics.
   other <- test("cuda", legacy_gpu = TRUE, seed = 8)
@@ -48,5 +49,15 @@ if (Sys.getenv("RAPIDGLM_TEST_CUDA") == "1") {
                     list("cuda", fit_check = "strict"), list("cuda", gasperini_tier2 = TRUE)))
     stopifnot(inherits(try(do.call(test, c(case, list(legacy_gpu = TRUE))), silent = TRUE),
                        "try-error"))
+  # A target assigned in many cells has no alias table: the device draws its cells too.
+  a[1, ] <- rbinom(n, 1, 0.3)
+  dense <- test("cuda", legacy_gpu = TRUE, seed = 7)
+  run <- attr(dense, "run")
+  stopifnot(run$legacy_dense_pairs > 0,
+            run$legacy_dense_pairs == sum(dense$target == "A" & dense$draws > 0),
+            run$gpu_draws == sum(dense$draws), run$gpu_null_retries == 0,
+            run$gpu_assignment_retries == 0, run$cpu_effect_fits == 0,
+            inherits(try(test("cuda", legacy_gpu = TRUE, crt_draw = "hazard_philox"),
+                         silent = TRUE), "try-error"))
   cat("CUDA SCEPTRE R checks passed\n")
 }

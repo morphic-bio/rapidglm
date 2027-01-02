@@ -38,7 +38,7 @@ Peak memory fell from 301.9 GiB to 38.8 GiB, a **7.8-fold reduction**.
 [Benchmark settings and agreement](docs/GPU_CRT.md) ·
 [Adaptive whole-screen benchmark](benchmarks/gpu_newton/adaptive_projection/README.md)
 
-## CUDA in RapidGLM 1.9.8
+## CUDA in RapidGLM 1.9.9
 
 The adaptive SCEPTRE CLI offers [dynamic confirmation](docs/GPU_ADAPTIVE.md#dynamic-confirmation).
 It estimates a BH cutoff once and confirms every pilot survivor on a fresh
@@ -50,7 +50,7 @@ stream. The default remains fixed-budget counting after the pilot.
   assignments and evaluates the tails.
   [`sceptre --legacy-gpu`](docs/CLI.md#the-same-procedure-on-the-gpu---legacy-gpu)
   runs the same procedure with the draws generated and the models fitted on
-  the GPU, from the seed of the run.
+  the GPU, from the seed of the run, also for targets assigned in many cells.
 
 - **Model fits on the GPU by default.** `RAPIDGLM_GPU=crt` now also runs the
   [guide assignment, null and effect fits](docs/GPU_CRT.md#model-fits-on-the-gpu)

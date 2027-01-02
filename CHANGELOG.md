@@ -1,5 +1,50 @@
 # Changelog
 
+## 1.9.9 (2027-01-02)
+
+- `sceptre --legacy-gpu` now draws every target on the device. In 1.9.8 it
+  stopped with an error when a target was assigned in a sixteenth of the
+  cells or more, as most targets are in a screen with few targets and many
+  guides in a cell. With `alias_philox` the device now draws each cell of
+  such a target from its fitted probability, in the stream of the target, and
+  scores the draws with the kernel that `gpu_direct` uses. The run record
+  and the C, Python and R results count the pairs of these targets as
+  `legacy_dense_pairs`. Results for targets with an alias table are
+  unchanged. `hazard_philox` has no kernel for these targets and still
+  stops. See [usage](docs/CLI.md#the-same-procedure-on-the-gpu---legacy-gpu).
+
+- `sceptre --legacy-gpu` now keeps on the device the fits with a coefficient
+  that runs to minus infinity: the response, assignment or effect model of a
+  gene without counts, or of a target without cells, in one group of a 0/1
+  design column. The package's fits stop on the deviance (`glm.fit`), and the
+  device returns the first point that meets that rule. In 1.9.8 these fits
+  went to the CPU, and the pairs of a target with such an assignment model
+  had the status `propensity_separation` and no P value, where the package
+  tests them. Other modes are unchanged.
+
+- `sceptre --legacy-gpu` now sums the likelihood's score in the size as the
+  package does, from digamma values and logarithms for each cell. Where the
+  likelihood has its maximum at a size of about 100 or more, the rounding of
+  these sums keeps the package's steps above its tolerance of 2^-13, and the
+  package returns its moment estimate or its starting value. 1.9.8 summed
+  the score without that rounding, converged and returned the bounded
+  maximum. With one pair for every gene and the sums of 1.9.8, 21 of the
+  14,651 genes of the activation screen of Zhao et al. and 29 of the 14,046
+  of the interference screen had another statistic than in `--legacy`; 7
+  and 4 do now, genes near the limit, where the last digits of the sums
+  decide. The Gasperini
+  subset of the documentation has no such gene, and its results are
+  unchanged.
+
+- `sceptre --legacy-gpu` now fits on the device the effect models whose
+  Poisson fit shows no overdispersion, by the rule of the CPU fit: from the
+  null's size, then from the Poisson coefficients, and the Poisson limit
+  when neither reaches the likelihood of the Poisson fit. In 1.9.8 such
+  pairs went to the CPU; 11 of the 1,885 effect models of the activation
+  screen of Zhao et al. are of this kind. With `effect_fits: "all"` the mode
+  now fits the effect model of every tested pair on the device, after the
+  tests; 1.9.8 fitted them on the CPU.
+
 ## 1.9.8 (2027-01-02)
 
 - Added `sceptre --legacy-gpu` (JSON `legacy_gpu`, Python `legacy_gpu=True`,

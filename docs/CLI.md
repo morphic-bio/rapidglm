@@ -444,6 +444,13 @@ sampler and the CUDA device. In C++ call
   package's rule can accept a fitted curve on one set of draws and reject it
   on another. Changing `seed` changes the draws.
 - `crt_draw` is `alias_philox` (the default in this mode) or `hazard_philox`.
+- A target assigned in a sixteenth of the cells or more has no alias table.
+  With `alias_philox` the device draws each of its cells from the fitted
+  probability, in the stream of the target, and scores the draws as it
+  scores those of a sparse target. `legacy_dense_pairs` in the run record
+  counts the pairs of these targets. Screens with few targets and many guides
+  in a cell, such as the screens of Zhao et al., consist mostly of them.
+  `hazard_philox` has no kernel for these targets and stops with an error.
 - The response model is the package's: Poisson coefficients, then the
   package's estimate of the negative-binomial size, computed on the device in
   the package's order. Newton steps in the size start from
@@ -457,34 +464,66 @@ sampler and the CUDA device. In C++ call
   and the result is the lower bound 0.01. For counts that vary no more than
   Poisson counts neither estimate converges and the result is the starting
   value. `--legacy-gpu` returns these values as `--legacy` does.
+- The device sums the likelihood's score and information in the size as the
+  package does: for each cell from digamma and trigamma values, log(t) + 1
+  and log(t + mu). These are numbers of about 7. Once the size is large, the
+  term left after they cancel is far smaller than their rounding, which
+  stays in the sums. Where the likelihood has its maximum at a size of about
+  100 or more, a step of that rounding is above the tolerance of 2^-13. The
+  package then finds no likelihood estimate and returns its moment estimate
+  or its starting value, which can be far from the maximum: 0.36 where the
+  maximum is at 1,144 for one gene of the activation screen of Zhao et al.
+  The device takes the same route. 1.9.8 summed the score without the
+  cancellation, converged and returned the bounded maximum for such genes.
 - Statistics agree with `--legacy` to the precision of the two Poisson fits:
   over the 7,418 genes of a subset of the Gasperini screen the largest
-  absolute difference was 1.2e-6. Against the output of SCEPTRE 0.99.0
-  itself, on the 27.2 million tested pairs of the Gasperini test set, no
-  statistic differed by more than 0.001 and 99.99% agreed within 2.4e-7.
-  One kind of gene can differ. When the
-  likelihood steps reach sizes of a million or more without an estimate
-  (counts that vary no more than Poisson counts, with a mean above about 0.1
-  a cell), floating-point rounding decides in `--legacy` whether a step
-  passes the tolerance, and so between the upper bound and the starting
-  value. The device follows the same order in its own arithmetic and can
-  return the other of the two. In a simulation of such genes 59 of 2,400
-  differed, none of 723 with a mean below 0.1 a cell. No gene of the
-  Gasperini subset differed.
-- A fit that the device rejects is fitted on the CPU with the package's own
-  order of estimates and counted in `gpu_fit.cpu_retries`. The size estimate
+  absolute difference was 1.2e-6. Genes near the limit above are the
+  exception. There the last digits of the sums decide whether a step passes
+  the tolerance, and the device's digits are not the package's, so the two
+  can take different routes and return different sizes. With one pair for
+  every gene, 7 of the 14,651 genes of the activation screen of Zhao et al.
+  and 4 of the 14,046 of the interference screen had another statistic than
+  in `--legacy` (21 and 29 with the sums of 1.9.8), and none of the
+  Gasperini subset.
+  Counts that vary no more than Poisson counts, with a mean above about 0.1
+  a cell, are a second case: the likelihood steps reach sizes of a million
+  or more, and rounding decides between the upper bound and the starting
+  value.
+- Effect models are fitted on the device, for the discoveries or, with
+  `effect_fits: "all"`, for every tested pair after the tests. Where the
+  Poisson fit of an effect model shows no overdispersion, the device applies
+  the rule of the CPU fit: the fit from the null's size stands if its
+  likelihood is no lower than the Poisson fit's; otherwise the model is
+  fitted again from the Poisson coefficients, and the Poisson limit is
+  returned when neither fit reaches the likelihood of the Poisson fit. In
+  1.9.8 such pairs went to the CPU, and `effect_fits: "all"` fitted every
+  effect there.
+- A model can have a coefficient that runs to minus infinity: a gene without
+  counts, or a target without cells, in one group of a 0/1 design column. The
+  fitted means of such a model settle and its coefficients never do. The
+  package's fits stop on the deviance alone (`glm.fit`: a change below 1e-8
+  of it), and the device returns the first point that meets that rule, for
+  response, assignment and effect models. These fits stay on the device. In
+  1.9.8 they went to the CPU, and the pairs of a target with such an
+  assignment model had the status `propensity_separation` and no P value;
+  the package tests them.
+- Any other fit that the device rejects is fitted on the CPU with the
+  package's own order of estimates and counted in `gpu_fit.cpu_retries`,
+  `gpu_assignment.cpu_retries` or `effects_fitted.cpu`. The size estimate
   itself sends no fit there: the Gasperini subset and the test set had no
   retry.
 - The mode does not fall back to the CPU. It stops with an error when the
   draws or the fits would be made there: without `RAPIDGLM_GPU=crt`, with
   `RAPIDGLM_GPU_FIT=cpu` or `RAPIDGLM_GPU_ASSIGNMENT=cpu`, with another
   sampler, with `checkpoint_dir`, with more than seven design columns or a
-  million cells, without an intercept in the first design column, or when a
-  target is assigned in a sixteenth of the cells or more.
+  million cells, without an intercept in the first design column, or with
+  `hazard_philox` when a target is assigned in a sixteenth of the cells or
+  more.
 - The device divides the targets into groups that fit its memory, so no tile
   sizes are needed.
 - The run record has `legacy_gpu: true`, `crt_seed_used`, `crt_draw_used`,
-  `gpu_fit`, `gpu_assignment`, `effects_fitted` and `gpu_trial.crt_draws`.
+  `legacy_dense_pairs`, `gpu_fit`, `gpu_assignment`, `effects_fitted` and
+  `gpu_trial.crt_draws`, which equals the draws of all tested pairs.
   `tests/test_gpu_legacy.py` fails when any draw or fit of this mode returns
   to the CPU.
 

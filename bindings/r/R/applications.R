@@ -258,7 +258,9 @@ edger_ql <- function(counts, design, col_data = NULL, coefficient = NULL, contra
 #'   and stops with an error where a draw or a fit would be made on the CPU. `legacy`
 #'   replays the package's random numbers on the CPU; the two exclude each other.
 #'   `attr(, "run")$legacy_bounded_nulls` counts the response models whose size is at a
-#'   bound of the package's estimate.
+#'   bound of the package's estimate, and `attr(, "run")$legacy_dense_pairs` the pairs of
+#'   targets assigned in a sixteenth of the cells or more, which "alias_philox" draws on
+#'   the GPU cell by cell.
 #' @param gasperini_tier2 Use the CLI's adaptive empirical GPU schedule with alias_philox.
 sceptre <- function(responses, assignments, design, guides, pairs, cell_data = NULL,
                     moi = c("low", "high"), control_group = NULL, resampling_mechanism = NULL,

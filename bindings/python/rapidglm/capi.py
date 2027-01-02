@@ -965,7 +965,10 @@ def sceptre(design, responses, assignments, guides, pairs, moi="low", control_gr
     "hazard_philox", and stops with an error where a draw or a fit would be
     made on the CPU. legacy replays the package's random numbers on the CPU;
     the two exclude each other. ``attrs["legacy_bounded_nulls"]`` counts the
-    response models whose size is at a bound of the package's estimate.
+    response models whose size is at a bound of the package's estimate, and
+    ``attrs["legacy_dense_pairs"]`` the pairs of targets assigned in a
+    sixteenth of the cells or more, which "alias_philox" draws on the GPU
+    cell by cell.
     fit_check selects the skew-normal check. The CPU default uses "ks", shares
     draws by target where supported and skips confirmation. "strict" checks
     the tail on independent streams and confirms small p-values with ten

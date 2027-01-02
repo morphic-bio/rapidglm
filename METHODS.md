@@ -28,7 +28,12 @@ are bounded above by one, including under exact ties.
 section and takes the draws and the fits from the CUDA workflow. The device
 generates every draw from the run's seed, the target and the number of the
 draw (Philox), with the law above: independent assignment of each cell with its
-fitted probability. The assignment model is the binomial fit of the device.
+fitted probability. A target expected in fewer than a sixteenth of the cells
+is drawn from an alias table: the number of assigned cells, then the cells. A
+target expected in more cells is drawn cell by cell, one uniform number
+against each fitted probability, with the sums of a draw taken again in the
+order of the cells when its score is within 1e-9 of the observed one. The
+assignment model is the binomial fit of the device.
 The response model has the device's Poisson coefficients and the size
 estimate above, computed on the device in the same order with the Poisson
 means fixed: from t0 = n / sum((y_i / mu_i - 1)^2), Newton steps
@@ -37,20 +42,36 @@ the score and observed information of the likelihood and then with
 df - sum e_i^2 / (mu_i + mu_i^2 / t) and sum e_i^2 / (t + mu_i)^2 of the
 Pearson moment equation (e_i = y_i - mu_i, df = n - p). A step of at most
 2^-13 in absolute value ends an estimate; with neither, the value is t0. The
-result is bounded to 0.01 and 1,000. The sums over cells are the device's:
-the likelihood terms are t times the score and t^2 times its derivative,
-with the digamma differences summed over the distinct counts. The absolute
+result is bounded to 0.01 and 1,000. The sums over cells are the device's,
+and the likelihood terms have the package's form: digamma(t + y_i) -
+digamma(t) + log(t) + 1 - log(t + mu_i) - (t + y_i) / (t + mu_i) for the
+score and trigamma(t) - trigamma(t + y_i) - 1 / t + 2 / (t + mu_i) -
+(t + y_i) / (t + mu_i)^2 for the information, from digamma and trigamma
+values of each count. The absolute
 tolerance gives values other than the maximum-likelihood size: the lower
-bound when t0 is near zero (a count in a cell of very low fitted mean), and
-t0 for counts that vary no more than Poisson counts. A fit that the device
-rejects takes the same order on the CPU. Statistics agree with the replay to
-the precision of the two Poisson fits (largest absolute difference 1.2e-6
-over 7,418 genes of the Gasperini screen). When the likelihood steps reach
-sizes of a million or more without an estimate, rounding decides in the
-replay whether a step passes the tolerance; the device's arithmetic can
-then give the other of the upper bound and t0 (59 of 2,400 simulated genes
-with at most Poisson variance, none with a mean below 0.1 a cell). P-values
-differ as under another random stream.
+bound when t0 is near zero (a count in a cell of very low fitted mean), t0
+for counts that vary no more than Poisson counts, and the moment estimate
+or t0 when the likelihood has its maximum at a size of about 100 or more,
+where the rounding of these terms keeps the steps above the tolerance. A
+model whose counts,
+or whose target's cells, are absent from one group of a 0/1 design column
+has a coefficient that runs to minus infinity; the package's fits stop on the
+deviance (glm.fit), and the device returns the first point at which a full
+Newton step changes the deviance by less than 1e-8 of it, for response,
+assignment and effect models. An effect model whose Poisson fit shows no
+overdispersion follows the rule of fit() on the device: the fit from the
+null's size, then the fit from the Poisson coefficients and the default
+size, each kept if it converges inside the bounds with a likelihood no lower
+than the Poisson fit's, and otherwise the Poisson limit. Any other fit that
+the device rejects takes the same order on the CPU. Statistics agree with
+the replay to the precision of the two Poisson fits (largest absolute
+difference 1.2e-6 over 7,418 genes of the Gasperini screen), except where
+rounding decides whether a likelihood step passes the tolerance: near a
+likelihood maximum at a size of about 100 or more, and when the steps reach
+sizes of a million or more. The device's rounding is not the replay's, and
+it can then return another of the likelihood estimate, the moment estimate
+and t0 (7 of 14,651 and 4 of 14,046 genes of the two screens of Zhao et
+al., none of the 7,418). P-values differ as under another random stream.
 
 Run `RAPIDGLM_CLI=build/rapidglm Rscript tests/legacy_sceptre.R` with the
 reference package installed for a synthetic comparison of the stages,

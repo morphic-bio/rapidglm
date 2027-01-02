@@ -259,6 +259,9 @@ samples a Bernoulli variable for every cell using the host direct
 sampler's Philox stream. Cells are summed again in order near a tie.
 `gpu_trial.direct_counted_pairs` records how many device tests used this
 path. Null and assignment fits can still require CPU retries.
+[`--legacy-gpu`](CLI.md#the-same-procedure-on-the-gpu---legacy-gpu) draws the
+same targets with this kernel, in the stream shared by the pairs of a target,
+and scores the draws for its fitted tails.
 
 Before starting either mode the CUDA CLI checks the kernel limits and
 estimates the space for worker buffers, streamed tables and fitting.

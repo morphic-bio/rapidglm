@@ -95,7 +95,9 @@ setting that would send a draw or a fit to the CPU, such as
 `RAPIDGLM_GPU_FIT=cpu`, is an error. The scalars `gpu_null_retries`,
 `gpu_assignment_retries` and `cpu_effect_fits` are zero in this mode, and
 `legacy_bounded_nulls` counts the response models whose size is at a bound
-of the package's estimate. See
+of the package's estimate. With `alias_philox` the device also draws a target
+assigned in a sixteenth of the cells or more, cell by cell, and
+`legacy_dense_pairs` counts the pairs of these targets. See
 [the two modes](CLI.md#the-same-procedure-on-the-gpu---legacy-gpu).
 
 ## Execution and limits
@@ -109,7 +111,8 @@ of the package's estimate. See
   `RAPIDGLM_GPU_FIT=cpu` move them to the CPU. See
   [model fits on the GPU](GPU_CRT.md#model-fits-on-the-gpu).
 - The host handles exceptional fits, dense targets that require direct
-  sampling, multiple testing and result conversion. The
+  sampling (`legacy_gpu` draws them on the GPU), multiple testing and result
+  conversion. The
   [automatic memory policy](GPU_CRT.md#memory) groups tables when necessary,
   so a [card with little memory](GPU_CRT.md#a-card-with-little-memory) needs no
   settings.
