@@ -38,7 +38,7 @@ Peak memory fell from 301.9 GiB to 38.8 GiB, a **7.8-fold reduction**.
 [Benchmark settings and agreement](docs/GPU_CRT.md) ·
 [Adaptive whole-screen benchmark](benchmarks/gpu_newton/adaptive_projection/README.md)
 
-## CUDA in RapidGLM 1.9.7
+## CUDA in RapidGLM 1.9.8
 
 The adaptive SCEPTRE CLI offers [dynamic confirmation](docs/GPU_ADAPTIVE.md#dynamic-confirmation).
 It estimates a BH cutoff once and confirms every pilot survivor on a fresh

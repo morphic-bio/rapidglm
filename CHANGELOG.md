@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.8 (2027-01-02)
 
 - Added `sceptre --legacy-gpu` (JSON `legacy_gpu`, Python `legacy_gpu=True`,
   R `legacy_gpu = TRUE`, C `RAPIDGLM_FIT_CHECK_LEGACY_GPU`, C++
