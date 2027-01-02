@@ -79,6 +79,8 @@ using EffectCells = std::function<bool(std::size_t pair, std::uint32_t *cells)>;
 // legacy_stop (legacy_gpu): a fit whose counts or assignments are all zero in a
 // group of cells has a coefficient that runs to minus infinity. It returns the
 // first point that met the package's deviance rule, and stays on the device.
+// So does a pair whose Poisson fit shows no overdispersion: the device applies
+// the rule of fit(), with its second start and the Poisson limit.
 std::vector<Effect> fit_effects(const Matrix &x, const FitOptions &o,
                                 const std::vector<const FitResult *> &starts,
                                 const EffectCells &cells, int threads, bool legacy_stop = false);

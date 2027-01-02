@@ -1578,8 +1578,11 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         shard.results ? *shard.results : std::vector<PairResult>(tasks.size());
     // Deferred effect fits start from the O(p) null state saved by each task.
     // Only tested pairs save one: a pointer per task, not a fit.
-    std::vector<std::unique_ptr<FitResult>> effect_starts(
-        o.effect_fits == EffectFits::all ? 0 : tasks.size());
+    // legacy_gpu fits no effect on the host: with EffectFits::all its pairs are
+    // deferred as well, every tested pair in place of the rejected ones.
+    const bool defer_effects = o.effect_fits == EffectFits::significant ||
+                               (o.effect_fits == EffectFits::all && o.legacy_device);
+    std::vector<std::unique_ptr<FitResult>> effect_starts(defer_effects ? tasks.size() : 0);
     Matrix common_design = subset_rows(design, cells);
 #ifdef RAPIDGLM_GPU_FITS
     const auto device_design = gpu_trial::next_design();
@@ -2095,7 +2098,8 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         }
         // A refined pair needs its design rows only for CRT propensities and
         // effect fits made with the draws.
-        const bool gather = !refined || o.crt || o.effect_fits == EffectFits::all;
+        const bool gather =
+            !refined || o.crt || (o.effect_fits == EffectFits::all && !defer_effects);
         std::vector<std::size_t> pair_cells;
         if (o.nt_controls && gather)
             for (auto i : cells)
@@ -2369,7 +2373,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
         }
         r.sceptre_mean_ratio = expected > 0 ? observed / expected : nan;
         r.mean_ratio_log2 = r.sceptre_mean_ratio > 0 ? std::log2(r.sceptre_mean_ratio) : nan;
-        if (o.effect_fits == EffectFits::all) {
+        if (o.effect_fits == EffectFits::all && !defer_effects) {
             if (job.g.empty()) {
                 job.g.assign(y.size(), 0);
                 for (std::size_t k = 0; k < job.treated->size(); ++k)
@@ -2381,7 +2385,7 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
                 detail::record_effect(
                     r, fit_effect_model(*job.x, y, job.g, null, job.options, o.warm_start_effects),
                     job.options, job.x->cols);
-        } else if (o.effect_fits == EffectFits::significant)
+        } else if (defer_effects)
             effect_starts[job.task_id] = std::make_unique<FitResult>(detail::effect_start(null));
     };
     // The null draws of one pair in a single caller, in batches.
@@ -3018,13 +3022,15 @@ inline SceptreResult sceptre(const Matrix &design, const Responses &responses,
             }
         }
     }
-    if (o.effect_fits == EffectFits::significant) {
+    if (defer_effects) {
         // Fit effects for rejected pairs only, from the same inputs and warm start as
-        // EffectFits::all would use, so their estimates are identical.
+        // EffectFits::all would use, so their estimates are identical. legacy_gpu
+        // with EffectFits::all: for every tested pair.
+        const bool every = o.effect_fits == EffectFits::all;
         std::vector<std::size_t> selected;
         for (std::size_t k = 0; k < result.tests.size(); ++k)
             if (result.tests[k].status == "ok" &&
-                reject(result.tests[k].p_value, result.tests[k].adjusted_p))
+                (every || reject(result.tests[k].p_value, result.tests[k].adjusted_p)))
                 selected.push_back(k);
         result.effects_on_cpu = selected.size();
 #ifdef RAPIDGLM_GPU_FITS

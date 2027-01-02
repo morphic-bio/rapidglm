@@ -73,9 +73,12 @@ class Effects {
     // Start at beta[0..q) and theta of each result, with indicator coefficient 0.
     // out gets the estimates, standard errors and a status, 0 if converged.
     // legacy_stop: a fit may stop by the package's deviance rule, as the fits
-    // of the legacy task.
+    // of the legacy task, and a pair whose Poisson fit shows no overdispersion
+    // is fitted here by the rule of the CPU fit(), whose second start has the
+    // Poisson coefficients and cold_theta. Such a pair may come back at the
+    // Poisson limit, with theta at its upper bound and status 0.
     void fit(int m, const std::uint32_t *cells, const Result *start, Result *out,
-             bool legacy_stop = false);
+             bool legacy_stop = false, double cold_theta = 10);
 };
 // Host memory for uploads: page-locked where the system allows it.
 class Staging {

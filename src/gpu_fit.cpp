@@ -2,6 +2,7 @@
 // Both modes retain the CPU's exceptional and boundary fit paths.
 #include "crt_memory.hpp"
 #include "solver.hpp"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -150,14 +151,16 @@ std::vector<Effect> fit_effects(const Matrix &x, const FitOptions &o,
             // One thread drives the GPU while the others prepare the next batch.
             parallel_for(1 + count(at + batch), threads, [&](std::size_t j) {
                 if (!j)
-                    solver->fit(m, now, start.data(), models.data(), legacy_stop);
+                    solver->fit(m, now, start.data(), models.data(), legacy_stop,
+                                std::clamp(o.theta, o.theta_min, o.theta_max));
                 else
                     pack(at + batch, j - 1, next);
             });
             for (std::size_t j = 0; j < m; ++j) {
                 const auto &u = models[j];
                 if (!ready[j] || u.status || !std::isfinite(u.beta[q]) || !std::isfinite(u.se[q]) ||
-                    !(u.se[q] > 0) || !(u.theta > o.theta_min && u.theta < o.theta_max))
+                    !(u.se[q] > 0) || !(u.theta > o.theta_min) ||
+                    !(u.theta < o.theta_max || (legacy_stop && u.theta == o.theta_max)))
                     continue;
                 result[jobs[at + j]] = {u.beta[q], u.se[q]};
                 ++fitted;

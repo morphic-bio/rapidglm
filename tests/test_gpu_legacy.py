@@ -20,6 +20,15 @@ A gene without counts, or a target without cells, in one group of a 0/1 design
 column has a coefficient that runs to minus infinity. The package's fits stop
 on the deviance, and the device returns the first point that meets that rule:
 these fits stay on the device too.
+
+The package sums the likelihood's score in the size from numbers of about 7,
+and the rounding of those sums is above its tolerance once the likelihood has
+its maximum at a large size. It then finds no likelihood estimate and returns
+its moment estimate. The device sums the same terms and takes the same route.
+
+An effect model whose Poisson fit shows no overdispersion is fitted on the
+device by the rule of the CPU fit: from the null's size, then from the Poisson
+coefficients, with the Poisson limit where it has the higher likelihood.
 """
 import json
 import math
@@ -37,37 +46,47 @@ TARGETS = test_gpu_effects.TARGETS
 GENES = len(test_gpu_effects.MEANS)
 HOST_KEYS = ("legacy_pairs", "legacy_rng", "legacy_scores", "legacy_fit_worker_seconds",
              "legacy_sampler_worker_seconds", "legacy_score_worker_seconds")
-SPARSE, FLAT = 0, 1
+SPARSE, FLAT, DISTANT = 0, 1, 2
 # Shares of the cells given to the first targets in the dense screen. A
 # target in a sixteenth of the cells or more has no alias table.
 SHARES = (0.1, 0.4)
 
 
+def poisson(rng, mean):
+    if mean > 30:
+        return max(0, round(rng.gauss(mean, math.sqrt(mean))))
+    limit, k, q = math.exp(-mean), 0, rng.random()
+    while q > limit:
+        q *= rng.random()
+        k += 1
+    return k
+
+
 def hard_counts(x):
-    """Counts of two genes whose size SCEPTRE 0.99.0 does not take from the
+    """Counts of three genes whose size SCEPTRE 0.99.0 does not take from the
     likelihood. Sparse: counts that follow the second design column, and a
     count of 40 in the cell where the fitted mean is smallest. The package's
     starting value is then near zero, its first step is below its tolerance
     and it returns its lower bound, 0.01; the maximum-likelihood size is about
     0.3. Flat: 0/1 counts, which vary less than Poisson counts. Neither of the
     package's two estimates converges and it returns its starting value, about
-    0.014; the likelihood has no maximum below the default workflow's bound."""
+    0.014; the likelihood has no maximum below the default workflow's bound.
+    Distant: counts that vary a little more than Poisson counts. The likelihood
+    has its maximum at a size of about 6,400. The package sums its score from
+    digamma values and logarithms of about 7, whose rounding is far above the
+    terms themselves at such a size: its steps stay above its tolerance, it
+    finds no likelihood estimate and returns its moment estimate, about 21.
+    Sums without that rounding converge and would give the upper bound."""
     rng = random.Random(41)
-    sparse = []
-    for row in x:
-        mean = rng.gammavariate(.3, .5 * math.exp(1.5 * row[1] - 1.125) / .3)
-        if mean > 30:
-            sparse.append(max(0, round(rng.gauss(mean, math.sqrt(mean)))))
-            continue
-        limit, k, q = math.exp(-mean), 0, rng.random()
-        while q > limit:
-            q *= rng.random()
-            k += 1
-        sparse.append(k)
+    sparse = [poisson(rng, rng.gammavariate(.3, .5 * math.exp(1.5 * row[1] - 1.125) / .3))
+              for row in x]
     sparse[min(range(len(x)), key=lambda i: x[i][1])] = 40
     rng = random.Random(42)
     flat = [int(rng.random() < .016 * math.exp(.1 * row[1])) for row in x]
-    return {SPARSE: sparse, FLAT: flat}
+    rng = random.Random(8)
+    distant = [poisson(rng, rng.gammavariate(5000., math.exp(1.5 * row[1] - 1.125) / 5000.))
+               for row in x]
+    return {SPARSE: sparse, FLAT: flat, DISTANT: distant}
 
 
 class LegacyGpu(unittest.TestCase):
@@ -256,6 +275,41 @@ class LegacyGpu(unittest.TestCase):
             _, other, _ = self.effects.run_screen("groups_default", default)
             self.assertGreater(other["gpu_assignment"]["cpu_retries"], 0)
 
+    def test_effect_models_without_overdispersion_stay_on_the_device(self):
+        # Counts that vary less than Poisson counts. The Poisson fit of an
+        # effect model then shows no overdispersion, and the CPU fit runs from
+        # two starts and keeps the better. The default workflow leaves such
+        # pairs to the CPU; here the device applies the same rule.
+        full = self.effects.screen(underdispersed=True)
+        config = {key: value for key, value in full.items()
+                  if key not in ("approximation", "budgets", "reuse_draws", "crt_draw")}
+        _, default, _ = self.effects.run_screen("under_default", full)
+        self.assertGreater(default["effects_fitted"]["cpu"], 0)
+        for fits in ("significant", "all"):
+            with self.subTest(effect_fits=fits):
+                rows, record, log = self.effects.run_screen("under_" + fits, config,
+                                                            legacy_gpu=True, effect_fits=fits)
+                self.assertTrue(all(r["status"] == "ok" for r in rows))
+                self.assertEqual(record["gpu_fit"]["cpu_retries"], 0)
+                self.assertEqual(record["gpu_assignment"]["cpu_retries"], 0)
+                # With `all` every tested pair has an effect, fitted on the
+                # device after the tests and not in the pair's job on the host.
+                self.effects.on_gpu(rows, record, log)
+                if fits == "all":
+                    self.assertEqual(self.effects.discoveries(rows), len(rows))
+                # The effects are those of the CPU fit, from the replay's models.
+                cpu, _, _ = self.effects.run_screen("under_cpu_" + fits, config, gpu=False,
+                                                    legacy=True, effect_fits=fits)
+                shared = 0
+                for a, b in zip(rows, cpu):
+                    if a["log2fc"] in ("", "NA") or b["log2fc"] in ("", "NA"):
+                        continue
+                    shared += 1
+                    for key in test_gpu_effects.EFFECTS:
+                        self.assertTrue(math.isclose(float(a[key]), float(b[key]), rel_tol=1e-5),
+                                        (a["response"], a["target"], key, a[key], b[key]))
+                self.assertGreaterEqual(shared, 12)
+
     def test_settings_that_need_the_host_are_refused(self):
         # Fits on the CPU, draws on the CPU, or no device at all: an error, not a slower run.
         self.refused("fit", "legacy_gpu fits the models on the device",
@@ -313,9 +367,9 @@ class LegacyGpu(unittest.TestCase):
         self.same_statistics(rows, replay)
 
     def test_size_is_the_estimate_of_the_package(self):
-        # Two genes for which the package's size is not the maximum-likelihood
-        # value (hard_counts). The device returns the package's value for both
-        # and sends neither to the CPU.
+        # Three genes for which the package's size is not the maximum-likelihood
+        # value (hard_counts). The device returns the package's value for each
+        # and sends none to the CPU.
         design = [[float(v) for v in line.split("\t")]
                   for line in pathlib.Path(self.config["design"]).read_text().splitlines()]
         counts = hard_counts(design)
@@ -334,10 +388,12 @@ class LegacyGpu(unittest.TestCase):
             self.assertEqual(record["gpu_fit"]["attempted"], GENES)
             self.assertEqual(record["gpu_fit"]["cpu_retries"], 0)
         with self.subTest("the sizes are the package's"):
-            self.assertEqual(record["legacy_bounded_nulls"], 1)  # the sparse gene, at 0.01
+            # The sparse gene, at 0.01. The distant gene is at no bound: the
+            # likelihood estimate, which is beyond the upper one, was not taken.
+            self.assertEqual(record["legacy_bounded_nulls"], 1)
             self.same_statistics(rows, replay)
         # The default workflow keeps the maximum-likelihood size: other
-        # statistics for these two genes, the same for the rest.
+        # statistics for these three genes, the same for the rest.
         default = dict(config, approximation="no_approximation", budgets=[499, 4999],
                        reuse_draws=False, crt_draw="alias_philox")
         ml, _, _ = self.effects.run_screen("sizes_ml", default)
@@ -345,7 +401,7 @@ class LegacyGpu(unittest.TestCase):
             ours = [float(r["statistic"]) for r in rows if int(r["response"]) == gene]
             theirs = [float(r["statistic"]) for r in ml if int(r["response"]) == gene]
             self.assertEqual(len(ours), TARGETS)
-            far = sum(abs(a - b) > .2 * abs(b) for a, b in zip(ours, theirs))
+            far = sum(abs(a - b) > .02 * abs(b) for a, b in zip(ours, theirs))
             if gene in counts:
                 self.assertGreater(far, TARGETS // 2, gene)
             else:
